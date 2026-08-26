@@ -19,7 +19,7 @@
 #    all_addon_configs -> all_app_configs
 # ---------------------------------------------------------------------------
 name: ZVG-Assistent
-version: "0.1.0"
+version: "0.2.0"
 slug: zvgsweep
 description: >-
   Sichtet taeglich Zwangsversteigerungstermine in Sachsen, Sachsen-Anhalt,

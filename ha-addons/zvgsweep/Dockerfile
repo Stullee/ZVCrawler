@@ -25,7 +25,7 @@ RUN apt-get update \
 # WICHTIG: Nach dem Veroeffentlichen neuer Commits ZVG_COMMIT auf die neue
 # Kennung setzen und in Home Assistant "Neu erstellen" druecken, nicht nur
 # "Neu starten".
-ARG ZVG_COMMIT=6a5b4f00589f231da15535a992a5901e5b803472
+ARG ZVG_COMMIT=8e79cd3a52cadc416d75c513d10859151b505c26
 ARG ZVG_REPO=https://github.com/Stullee/ZVCrawler.git
 ENV ZVG_COMMIT=${ZVG_COMMIT}
 
