@@ -69,6 +69,8 @@ CREATE TABLE IF NOT EXISTS objekt (
     ruecklage_eingesehen INTEGER,
     gutachten_gelesen INTEGER,
     akteneinsicht_am TEXT,
+    detail_geholt_am TEXT,
+    gutachten_geholt_am TEXT,
     aufgehoben    INTEGER,
     einwohner     INTEGER,
 
@@ -248,6 +250,8 @@ class Ablage:
         ("objekt", "gutachten_gelesen", "INTEGER"),
         ("objekt", "akteneinsicht_am", "TEXT"),
         ("lauf", "roh_felder", "TEXT"),
+        ("objekt", "detail_geholt_am", "TEXT"),
+        ("objekt", "gutachten_geholt_am", "TEXT"),
     )
 
     def _nachruesten(self) -> None:

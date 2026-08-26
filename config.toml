@@ -406,3 +406,34 @@ gebotsanteile = [0.40, 0.50, 0.60, 0.70, 0.80]
 mietansaetze  = [3.50, 4.00, 4.50, 5.00, 5.50, 6.00]
 # Wohin die erzeugten Dossiers geschrieben werden.
 unterverzeichnis = "dossiers"
+
+# ---------------------------------------------------------------------------
+# [sweep.detail] - Anreicherung ueber die Detailseiten
+#
+#   Die Trefferliste fuehrt weder Wohnflaeche noch Miete noch Hausgeld.
+#   Der Weg dahin geht ueber die Detailseite zu den angehaengten PDFs.
+#
+#   FALLE 1: Von der Detailseite werden NUR die Dateiverweise und das
+#   woertliche Gutachtenzitat uebernommen. Der KI-Analyse-Block ist
+#   teilweise Attrappe - drei belegte Falschangaben, dazu auf jeder Seite
+#   "Buroflaeche 85 m2" und "Anzahl der Schlafzimmer: 85". Zahlen kommen
+#   ausschliesslich aus dem Gutachten selbst.
+#
+#   Abgerufen wird nur, was noch im Rennen ist. Ein abgelehntes Objekt
+#   rechtfertigt keinen weiteren Abruf.
+# ---------------------------------------------------------------------------
+[sweep.detail]
+aktiv             = true
+nur_fuer_status   = ["treffer", "beobachten", "unvollstaendig"]
+max_je_lauf       = 40      # Abstand 1,5 s -> rund eine Minute
+erneut_nach_tagen = 30      # eine Detailseite aendert sich selten
+
+# ---------------------------------------------------------------------------
+# [gutachten.abruf] - Herunterladen und Auswerten der Expose-PDFs
+# ---------------------------------------------------------------------------
+[gutachten.abruf]
+aktiv          = true
+max_je_lauf    = 15
+max_bytes      = 40000000   # 40 MB je Datei
+ablage         = "/share/zvg/gutachten"
+erneut_nach_tagen = 90

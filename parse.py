@@ -843,6 +843,8 @@ def parse_detail(html: str, land: str | None = None) -> dict[str, Any]:
         "pdf_links": [],
         "json": None,
         "text": "",
+        # Nur fuer die Diagnose: welche Schluessel die Detailseite fuehrt.
+        "roh_schluessel": [],
     }
 
     daten = next_data(html)
@@ -853,6 +855,10 @@ def parse_detail(html: str, land: str | None = None) -> dict[str, Any]:
 
     if daten is not None:
         ergebnis["pdf_links"] = _sammle_pdf(daten)
+        schluessel: set[str] = set()
+        for knoten in _durchlaufe(daten):
+            schluessel.update(str(name) for name in knoten)
+        ergebnis["roh_schluessel"] = sorted(schluessel)[:200]
 
     text = html_zu_text(html)
     ergebnis["text"] = text
@@ -905,7 +911,14 @@ def html_zu_text(html: str) -> str:
 
 
 def _abschnitte(text: str) -> dict[str, str]:
-    """Zerlegt einen Text an bekannten Ueberschriften in Abschnitte."""
+    """Zerlegt einen Text an bekannten Ueberschriften in Abschnitte.
+
+    Eine Ueberschrift muss WIE EINE aussehen: am Zeilenanfang stehen und
+    von einem Doppelpunkt oder einem Zeilenumbruch gefolgt sein. Ohne diese
+    Bedingung zerschneidet das Muster jeden Satz, in dem zufaellig ein
+    Ueberschriftenwort vorkommt - und aus dem Zitat "im vorgefundenen
+    Zustand nicht wirtschaftlich vermietbar" wird ein Bruchstueck.
+    """
     ueberschriften = list(ZUSTANDS_UEBERSCHRIFTEN) + [
         "Allgemeine Informationen",
         "Quellen Beschreibung",
@@ -914,7 +927,9 @@ def _abschnitte(text: str) -> dict[str, str]:
         "Grundbuch",
     ]
     muster = re.compile(
-        r"(" + "|".join(re.escape(u) for u in sorted(ueberschriften, key=len, reverse=True)) + r")",
+        r"(?:^|\n)\s*("
+        + "|".join(re.escape(u) for u in sorted(ueberschriften, key=len, reverse=True))
+        + r")\s*:?\s*(?=\n|$)",
         re.IGNORECASE,
     )
     stuecke = muster.split(text)

@@ -69,6 +69,9 @@ class Ergebnis:
     # leer bleibt.
     roh_schluessel: Counter = field(default_factory=Counter)
     felder_belegt: Counter = field(default_factory=Counter)
+    detailseiten: int = 0
+    pdf_gelesen: int = 0
+    felder_aus_gutachten: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -128,6 +131,30 @@ class Abrufer:
                 leser.allow_all = True
             self._robots[wurzel] = leser
         return leser.can_fetch(self.user_agent, url)
+
+    def hole_binaer(self, url: str, max_bytes: int = 40_000_000) -> bytes:
+        """Laedt eine Datei. Dieselben Regeln wie beim Seitenabruf:
+        robots.txt wird geachtet und der Abstand eingehalten.
+
+        Die Groessengrenze verhindert, dass ein versehentlich verlinkter
+        Datenberg den Speicher fuellt.
+        """
+        if not self.robots_erlaubt(url):
+            raise RobotsVerbot(
+                f"robots.txt von {urlparse(url).netloc} untersagt den Abruf von {url}."
+            )
+        self._warten()
+        anfrage = urllib.request.Request(url, headers={
+            "User-Agent": self.user_agent,
+            "Accept": "application/pdf,*/*",
+        })
+        with urllib.request.urlopen(anfrage, timeout=self.zeitgrenze) as antwort:
+            rohdaten = antwort.read(max_bytes + 1)
+        if len(rohdaten) > max_bytes:
+            raise ValueError(
+                f"Datei ist groesser als {max_bytes} Bytes und wurde nicht geladen."
+            )
+        return rohdaten
 
     def hole(self, url: str) -> str:
         """Ruft eine Seite ab. Verstoss gegen robots.txt -> RobotsVerbot."""
@@ -325,6 +352,11 @@ class Sweep:
                     )
                     self._verarbeite(eintrag, regelstand_id, ergebnis)
 
+            # Anreicherung: Detailseiten und Gutachten fuer das, was noch im
+            # Rennen ist. Die Trefferliste fuehrt weder Flaeche noch Miete
+            # noch Hausgeld - der Weg dahin geht ueber die angehaengten PDFs.
+            self._anreichern(regelstand_id, ergebnis)
+
             # Fristen fortschreiben: eine Akteneinsicht entsteht, sobald der
             # Termin naeher als 30 Tage ist - das haengt am Kalender, nicht
             # daran, ob das Objekt heute neu gesichtet wurde.
@@ -427,6 +459,50 @@ class Sweep:
                 termin=eintrag.get("termin"),
             )
             aufgaben_modul.sichern(self.ablage, objekt_id, neue)
+
+    def _anreichern(self, regelstand_id: int, ergebnis: Ergebnis) -> None:
+        """Detailseiten und Gutachten holen, danach neu bewerten.
+
+        Was hier dazukommt, aendert die Rechnung - eine gefundene Ist-Miete
+        macht aus einer offenen Rendite eine gerechnete. Deshalb werden die
+        angereicherten Objekte anschliessend neu durchgerechnet.
+        """
+        from anreicherung import Anreicherung
+
+        try:
+            from llm import Modell
+            modell = Modell(self.k)
+        except Exception:                       # noqa: BLE001
+            modell = None
+
+        try:
+            angereichert = Anreicherung(self.k, self.ablage, self.abrufer, modell).lauf()
+        except RobotsVerbot:
+            raise
+        except Exception as fehler:             # noqa: BLE001 - darf den Lauf nicht kippen
+            log.exception("Anreicherung fehlgeschlagen")
+            ergebnis.fehler.append(f"Anreicherung: {fehler}")
+            return
+
+        ergebnis.fehler.extend(angereichert.fehler[:20])
+        ergebnis.detailseiten = angereichert.detailseiten
+        ergebnis.pdf_gelesen = angereichert.pdf_gelesen
+        ergebnis.felder_aus_gutachten = angereichert.felder_uebernommen
+
+        if not angereichert.felder_uebernommen:
+            return
+
+        # Neu bewerten, was durch das Gutachten dazugelernt hat.
+        import web
+        zeilen = self.ablage.alle(
+            "SELECT DISTINCT objekt_id FROM gutachten_feld WHERE erfasst_am >= ?",
+            (datetime.now().replace(hour=0, minute=0, second=0)).isoformat(timespec="seconds"),
+        )
+        for zeile in zeilen:
+            try:
+                web.neu_bewerten(self.k, self.ablage, int(zeile["objekt_id"]))
+            except Exception:                   # noqa: BLE001
+                log.exception("Neubewertung von Objekt %s fehlgeschlagen", zeile["objekt_id"])
 
     # -- Meldung an Home Assistant -------------------------------------------
 

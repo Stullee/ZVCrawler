@@ -76,6 +76,7 @@ python3 zvgsweep.py --einmal            # ein Lauf, dann Schluss
 | `ha_client.py` | **Alle** Home-Assistant-Aufrufe — und nur hier. |
 | `git_ablage.py` | `/config/zvg` als Git-Repository mit selbsttätigen Commits. |
 | `web.py`, `stil.py` | Oberfläche. Serverseitig gerendert, kein Framework, kein Bauschritt. |
+| `anreicherung.py` | Detailseiten und Exposé-PDFs holen und auswerten. |
 | `dienst.py` | Der Dauerdienst: Oberfläche plus Zeitplan. |
 | `diagnose.py` | Selbstprüfung und Diagnosebericht zum Weitergeben. |
 | `gemeinden.csv` | Amtliche Einwohnerzahlen für B.6, 2.376 Gemeinden. |
@@ -166,6 +167,27 @@ Rendite und Höchstgebot.
 ändern will, zieht sie danach in `config.toml` nach — erst das erzeugt einen
 neuen Regelstand und zeigt, welche früheren Ablehnungen dadurch kippen.
 
+## Anreicherung: von der Liste zum Gutachten
+
+Die Trefferliste führt weder Wohnfläche noch Miete noch Hausgeld — das ist
+am Feldbestand der Quelle ablesbar, den der Diagnosebericht mitschreibt. Der
+Weg dahin geht über die Detailseite zu den angehängten PDFs und von dort
+durch den Gutachtenleser.
+
+**Falle 1 ist dabei die tragende Vorschrift.** Von der Detailseite werden
+ausschließlich die **Dateiverweise** und das **wörtliche Gutachtenzitat**
+übernommen. Der KI-Analyse-Block ist teilweise Attrappe — drei belegte
+Falschangaben, dazu auf jeder Seite „Bürofläche 85 m²" und „Anzahl der
+Schlafzimmer: 85". Jede Zahl kommt aus dem PDF, keine von der Seite. Ein
+Test hält das fest: die Attrappe 85 m² darf nicht durchkommen, die echten
+69,32 m² schon.
+
+Abgerufen wird nur, was noch im Rennen ist — ein abgelehntes Objekt
+rechtfertigt keinen weiteren Abruf, und bei rund 800 Terminen täglich wäre
+alles andere reine Netzlast. Grenzen in `config.toml` unter
+`[sweep.detail]` und `[gutachten.abruf]`; `robots.txt` und der Abstand von
+1,5 Sekunden gelten auch hier.
+
 ## Diagnose
 
 Wenn etwas nicht stimmt, erzeugt die Anwendung einen Bericht, den man
@@ -208,7 +230,7 @@ bisherige wird als `<name>.vorher-<datum>` danebengelegt, nicht weggeworfen.
 python3 -m unittest -v
 ```
 
-208 Tests, nur Standardbibliothek. Darunter alle sieben von Hand
+282 Tests, nur Standardbibliothek. Darunter alle sieben von Hand
 nachgerechneten Fälle des Regelwerks (Altenburg, Chemnitz, Plauen, Görlitz,
 Greiz, Oschersleben, VW-Obergrenzen), die Trennung von Aktenzeichen und
 angeklebtem Preis, und die vier Exposés — **einschließlich der Fälle, in

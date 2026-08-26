@@ -313,6 +313,21 @@ def _pruefe_anbindungen(bericht: Bericht, k: Any) -> None:
                    "Es wird nur vermerkt, OB sie gesetzt sind - nie ihr Inhalt.")
 
 
+def _pruefe_anreicherung(bericht: Bericht, k: Any) -> None:
+    if not k("sweep.detail.aktiv", False):
+        bericht.pruefe(
+            "Anreicherung", "aus", "[sweep.detail] aktiv = false",
+            "Ohne Detailseiten gibt es keine Dateiverweise, ohne die kein "
+            "Gutachten - und damit weder Flaeche noch Miete noch Hausgeld.",
+        )
+        return
+    bericht.pruefe(
+        "Anreicherung", "gut",
+        f"hoechstens {k('sweep.detail.max_je_lauf', 40)} Detailseiten und "
+        f"{k('gutachten.abruf.max_je_lauf', 15)} Gutachten je Lauf",
+    )
+
+
 def _pruefe_gemeinden(bericht: Bericht, k: Any) -> None:
     """Prueft das benutzte Verzeichnis - und ob die mitgelieferte Fassung besser ist.
 
@@ -526,6 +541,57 @@ def _streuung(ablage: Any) -> str:
                   "*Feldabdeckung*. Ohne Ist-Miete gibt es keine Rendite, ohne Wohnfläche",
                   "keine Bodenmiete, ohne Hausgeld nur die pauschale",
                   "Bewirtschaftungsquote. Geschätzt wird nichts."]
+    return "\n".join(teile)
+
+
+def _anreicherung(ablage: Any) -> str:
+    """Wie weit die Anreicherung ueber Detailseiten und Gutachten gediehen ist.
+
+    Die Trefferliste fuehrt weder Flaeche noch Miete noch Hausgeld - die
+    kommen nur von hier. Bleibt dieser Abschnitt leer, ist das der Grund,
+    warum Rendite und Bodenmiete nirgends gerechnet werden.
+    """
+    gesamt = ablage.wert("SELECT count(*) FROM objekt") or 0
+    if not gesamt:
+        return "_Keine Objekte._"
+
+    detail = ablage.wert(
+        "SELECT count(*) FROM objekt WHERE detail_geholt_am IS NOT NULL") or 0
+    gutachten = ablage.wert(
+        "SELECT count(*) FROM objekt WHERE gutachten_geholt_am IS NOT NULL") or 0
+    mit_pdf = ablage.wert(
+        "SELECT count(*) FROM objekt WHERE pdf_links IS NOT NULL"
+        "   AND pdf_links <> '[]' AND pdf_links <> ''") or 0
+    dateien = ablage.wert("SELECT count(*) FROM dokument WHERE art = 'gutachten'") or 0
+    felder = ablage.wert("SELECT count(*) FROM gutachten_feld") or 0
+
+    teile = [
+        f"- Detailseite geholt: **{detail}** von {gesamt}",
+        f"- mit Dateiverweis: **{mit_pdf}**",
+        f"- Gutachten ausgewertet: **{gutachten}**, {dateien} Datei(en) abgelegt",
+        f"- Felder aus Gutachten: **{felder}**",
+    ]
+
+    if felder:
+        zeilen = ablage.alle(
+            "SELECT feld, count(*) AS anzahl,"
+            "       sum(CASE WHEN zitat_geprueft THEN 1 ELSE 0 END) AS geprueft,"
+            "       sum(CASE WHEN weg = 'modell' THEN 1 ELSE 0 END) AS vom_modell"
+            "  FROM gutachten_feld GROUP BY feld ORDER BY anzahl DESC LIMIT 25"
+        )
+        teile += ["", "| Feld | gefunden | Zitat geprüft | vom Modell |",
+                  "|---|---:|---:|---:|"]
+        teile += [f"| {z['feld']} | {z['anzahl']} | {z['geprueft']} | {z['vom_modell']} |"
+                  for z in zeilen]
+    elif detail == 0:
+        teile += ["", "**Es wurde noch keine Detailseite geholt.** Ohne sie gibt es keine "
+                      "Dateiverweise, ohne die kein Gutachten und ohne das keine Fläche, "
+                      "keine Miete und kein Hausgeld. Einzuschalten in config.toml unter "
+                      "`[sweep.detail] aktiv`."]
+    elif mit_pdf == 0:
+        teile += ["", "**Keine der geholten Detailseiten führte einen Dateiverweis.** "
+                      "Entweder hängt an diesen Objekten kein Gutachten, oder die Seite "
+                      "führt die Dateien anders, als der Parser sie sucht."]
     return "\n".join(teile)
 
 
@@ -748,6 +814,7 @@ def erzeuge(k: Any, ablage: Any, *, voll: bool = False,
     _pruefe_ablage(bericht, k, ablage)
     _pruefe_anbindungen(bericht, k)
     _pruefe_gemeinden(bericht, k)
+    _pruefe_anreicherung(bericht, k)
 
     teile: list[str] = []
     t = teile.append
@@ -800,6 +867,7 @@ def erzeuge(k: Any, ablage: Any, *, voll: bool = False,
         ("Verteilung je Bundesland", lambda: _laender(ablage)),
         ("Feldabdeckung", lambda: _feldabdeckung(ablage)),
         ("Streuung der Rechenwerte", lambda: _streuung(ablage)),
+        ("Anreicherung", lambda: _anreicherung(ablage)),
         ("Was die Quelle liefert", lambda: _quellfelder(ablage)),
         ("Status der Objekte", lambda: _status(ablage)),
         ("Ablehnungen nach Regel", lambda: _ablehnungsgruende(ablage)),
