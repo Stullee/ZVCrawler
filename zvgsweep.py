@@ -75,6 +75,8 @@ class Ergebnis:
     roh_beispiele: dict[str, list[str]] = field(default_factory=dict)
     #: Warum ein Eintrag der Trefferliste gar kein Objekt wurde.
     verworfen: Counter = field(default_factory=Counter)
+    #: Objekte, die in diesem Lauf schon einmal geschrieben wurden.
+    geschrieben: set = field(default_factory=set)
     detailseiten: int = 0
     pdf_gelesen: int = 0
     felder_aus_gutachten: int = 0
@@ -435,6 +437,14 @@ class Sweep:
         objekt_id, war_neu = self.ablage.objekt_sichern(felder, quellen)
         if war_neu:
             ergebnis.neu += 1
+        if objekt_id in ergebnis.geschrieben:
+            # Zwei Eintraege derselben Liste unter EINEM Aktenzeichen. Das
+            # kommt vor (mehrere Lose in einem Verfahren) und erklaert die
+            # Luecke zwischen 'gesichtet' und der Zahl der Objekte. Der
+            # zweite Eintrag ueberschreibt hier den ersten - das muss
+            # dastehen, sonst verschwindet ein Objekt unbemerkt.
+            ergebnis.verworfen["Aktenzeichen im selben Land doppelt"] += 1
+        ergebnis.geschrieben.add(objekt_id)
 
         untergrenze, belegt = self.ablage.marktuntergrenze(objekt.ort)
         bewertung = regeln.bewerte(

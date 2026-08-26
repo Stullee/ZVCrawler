@@ -89,6 +89,11 @@ def gebotsleiste(mindestgebot: float | None, hoechstgebot: float | None,
     schraffiert - dann gibt es im ersten Termin kein zulaessiges Gebot.
     Das ist die Rangbegruendung ohne eine gelesene Zahl.
     """
+    if verkehrswert and hoechstgebot is None:
+        # Nicht dasselbe wie ein fehlender Verkehrswert: hier IST gerechnet
+        # worden, und das Ergebnis lautet, dass kein Gebot moeglich ist.
+        return ('<div class="leer">Kein Gebot möglich – Sanierungspuffer und '
+                'Hausgeldvorrecht übersteigen allein schon die Kassengrenze.</div>')
     if not verkehrswert or mindestgebot is None or hoechstgebot is None:
         return '<div class="leer">Gebotsspanne nicht berechenbar – Verkehrswert fehlt.</div>'
 
@@ -112,14 +117,24 @@ def gebotsleiste(mindestgebot: float | None, hoechstgebot: float | None,
     )
 
 
-def stempel(hoechstgebot: float | None, traegt_nicht: bool) -> str:
+def stempel(hoechstgebot: float | None, traegt_nicht: bool,
+            verkehrswert: float | None = None) -> str:
     """Bauteil 2: der Hoechstgebot-Stempel.
 
     Gestrichelt und ocker, solange Hausgeld und Ist-Miete nicht belegt sind.
     Durchgezogen erst, wenn die Zahl traegt.
+
+    Ohne Verkehrswert steht dort "offen" - da wurde nicht gerechnet. Mit
+    Verkehrswert, aber ohne moegliches Gebot, steht "kein Gebot" - da wurde
+    gerechnet, und das Ergebnis ist ein Nein.
     """
     klasse = "stempel traegt-nicht" if traegt_nicht else "stempel"
-    inhalt = euro(hoechstgebot) if hoechstgebot is not None else "offen"
+    if hoechstgebot is not None:
+        inhalt = euro(hoechstgebot)
+    elif verkehrswert:
+        inhalt = "kein Gebot"
+    else:
+        inhalt = "offen"
     hinweis = (
         '<div class="stempel-hinweis">Trägt noch nicht: Hausgeld und Ist-Miete '
         "sind nicht belegt. Nach der Akteneinsicht von Hand eintragen.</div>"
@@ -314,7 +329,14 @@ class Ansichten:
         ziel = e(seite.url("objekt/" + str(z["id"])))
         traegt_nicht = bool(z["traegt_nicht"])
         stempel_klasse = "stempel traegt-nicht" if traegt_nicht else "stempel"
-        hg = euro(z["hoechstgebot"]) if z["hoechstgebot"] is not None else "offen"
+        # "offen" heisst: nicht gerechnet. "kein Gebot" heisst: gerechnet,
+        # und mit dieser Kasse geht hier nichts.
+        if z["hoechstgebot"] is not None:
+            hg = euro(z["hoechstgebot"])
+        elif z["verkehrswert"]:
+            hg = "kein Gebot"
+        else:
+            hg = "offen"
         return (
             f'<tr><td><a href="{ziel}">'
             f'<strong>{e(z["aktenzeichen"])}</strong></a></td>'
@@ -349,7 +371,7 @@ class Ansichten:
   <div class="raster zwei">
     <div>
       <h3 style="margin-top:0">Höchstgebot</h3>
-      {stempel(z["hoechstgebot"], bool(z["traegt_nicht"]))}
+      {stempel(z["hoechstgebot"], bool(z["traegt_nicht"]), z["verkehrswert"])}
       <p style="font-size:13px;color:var(--tinte-leise);margin:8px 0 0">
         Bindende Grenze: <strong>{e(z["bindende_grenze"] or "–")}</strong> ·
         ungestuft {euro(z["hoechstgebot_roh"])} ·

@@ -262,13 +262,13 @@ class TestFerndiagnose(unittest.TestCase):
         }))
         text = diagnose._quellfelder(self.ablage)
         self.assertIn("`municipality`", text, "Der Schlüssel der Quelle muss dastehen.")
-        self.assertIn("kein gelesener Schlüssel dafür in der Liste", text)
+        self.assertIn("führt die Quelle keinen gelesenen Schlüssel", text)
         # municipality fuehrt die Quelle, gelesen wird es nicht - genau das
         # muss der Bericht sagen, sonst sucht man den Fehler bei der Quelle.
         self.assertIn("`municipality`", text)
         self.assertIn("die niemand liest", text)
         zeile = next(z for z in text.splitlines() if z.startswith("| ort "))
-        self.assertIn("kein gelesener Schlüssel", zeile)
+        self.assertIn("keinen gelesenen Schlüssel", zeile)
 
     def test_quellfeld_mit_unbrauchbarem_rohwert(self) -> None:
         """Der Schluessel war da, der Wert kam nicht durch - das ist etwas

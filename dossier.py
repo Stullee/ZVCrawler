@@ -153,8 +153,13 @@ def erzeuge(k: Konfig, ablage: Ablage, objekt_id: int, modell: Any = None) -> st
         t("> belegt. Ohne beide trägt keine Höchstgebotszahl. Nach der Akteneinsicht")
         t("> von Hand eintragen.")
         t(">")
-        t(f"> Zur Orientierung, **nicht als Gebotsgrenze**: die reine Kassenrechnung")
-        t(f"> ergäbe {_euro(z['hoechstgebot'])} (bindend: {z['bindende_grenze'] or '—'}).")
+        if z["hoechstgebot"] is None and z["verkehrswert"]:
+            t("> Die reine Kassenrechnung ergibt hier **gar kein mögliches Gebot**:")
+            t("> Sanierungspuffer und Hausgeldvorrecht übersteigen zusammen schon die")
+            t("> Kassengrenze.")
+        else:
+            t("> Zur Orientierung, **nicht als Gebotsgrenze**: die reine Kassenrechnung")
+            t(f"> ergäbe {_euro(z['hoechstgebot'])} (bindend: {z['bindende_grenze'] or '—'}).")
     else:
         t("| Größe | Betrag |")
         t("|---|---:|")

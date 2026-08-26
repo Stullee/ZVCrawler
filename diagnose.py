@@ -547,6 +547,18 @@ def _streuung(ablage: Any) -> str:
             gross = f"{zeile['gross']:.{stellen}f}"
         teile.append(f"| {name} | {mit_wert} | {verschieden} | {klein} | {gross} |{merker}|")
 
+    # Ein fehlendes Hoechstgebot hat zwei ganz verschiedene Gruende, und die
+    # Zeile oben zeigt nur die Summe.
+    kein_gebot = ablage.wert(
+        "SELECT count(*) FROM bewertung b JOIN objekt o ON o.id = b.objekt_id"
+        " WHERE b.id = (SELECT max(id) FROM bewertung WHERE objekt_id = b.objekt_id)"
+        "   AND b.hoechstgebot IS NULL AND o.verkehrswert IS NOT NULL") or 0
+    if kein_gebot:
+        teile += ["", f"Bei **{kein_gebot}** Objekt(en) ist gerechnet worden und das "
+                      "Ergebnis lautet: **kein Gebot möglich** — Sanierungspuffer und "
+                      "Hausgeldvorrecht übersteigen zusammen schon die Kassengrenze. "
+                      "Das ist etwas anderes als ein fehlender Verkehrswert."]
+
     stumpf = [name for spalte, name, _ in groessen
               if (ablage.wert(
                   f"SELECT count({spalte}) FROM bewertung b"
@@ -776,18 +788,18 @@ def _quellfelder(ablage: Any) -> str:
     for feld in aus_der_liste:
         anzahl = belegt.get(feld, 0)
         offen = ungenutzt.get(feld, 0)
-        if anzahl and not offen:
-            befund = ""
-        elif offen:
-            # Der Schluessel war da, der Wert kam nicht durch. Genau hier
-            # sagt der Rohwert, woran es lag.
+        # Drei verschiedene Befunde, die sich nicht verwechseln duerfen:
+        #   angekommen | Schluessel da, Wert unbrauchbar | gar kein Schluessel
+        teilbefunde: list[str] = []
+        if offen:
             muster = "; ".join(f"`{b}`" for b in (beispiele.get(feld) or [])[:3])
-            befund = f"**{offen}× nicht verwertbar**" + (f" — {muster}" if muster else "")
-        elif not anzahl:
-            befund = "**kein gelesener Schlüssel dafür in der Liste**"
-        else:
-            befund = ""
-        teile.append(f"| {feld} | {anzahl} | {befund} |")
+            teilbefunde.append(
+                f"**{offen}× nicht verwertbar**" + (f" — {muster}" if muster else ""))
+        ohne_schluessel = max(0, int(gesichtet) - anzahl - offen)
+        if ohne_schluessel:
+            teilbefunde.append(f"{ohne_schluessel}× führt die Quelle keinen "
+                               f"gelesenen Schlüssel")
+        teile.append(f"| {feld} | {anzahl} | {' · '.join(teilbefunde)} |")
 
     for feld, woher in spaeter.items():
         anzahl = belegt.get(feld, 0)
@@ -797,9 +809,12 @@ def _quellfelder(ablage: Any) -> str:
 
     if verworfen:
         gesamt_verworfen = sum(int(v) for v in verworfen.values())
-        teile += ["", f"**{gesamt_verworfen} Eintrag/Einträge wurden gar nicht erst "
-                      f"zum Objekt:**", ""]
+        teile += ["", f"**{gesamt_verworfen} Eintrag/Einträge wurden kein eigenes "
+                      f"Objekt:**", ""]
         teile += [f"- {grund}: {anzahl}" for grund, anzahl in sorted(verworfen.items())]
+        teile += ["", "Das erklärt den Abstand zwischen *gesichtet* und der Zahl der "
+                      "Objekte. Mehrere Lose unter einem Aktenzeichen sind zulässig — "
+                      "die Anwendung führt sie derzeit als **ein** Objekt."]
     return "\n".join(teile)
 
 

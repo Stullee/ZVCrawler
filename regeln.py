@@ -694,8 +694,22 @@ def bewerte(
         if deckel < hg_roh:
             hg_roh, bindend = deckel, "verkehrswert"
 
-    hoechstgebot_roh = abrunden(hg_roh, 0)                                   # volle Euro
-    hoechstgebot = abrunden(hg_roh, float(k("kasse.gebotsschritt")))         # Gebotsschritt
+    hoechstgebot_roh: float | None = abrunden(hg_roh, 0)                     # volle Euro
+    hoechstgebot: float | None = abrunden(hg_roh, float(k("kasse.gebotsschritt")))
+
+    # Ein Hoechstgebot von 0 EUR ist kein Gebot, sondern die Aussage "mit
+    # dieser Kasse geht hier nichts". Das gehoert als leeres Feld dargestellt
+    # und nicht als Zahl - sonst steht in der Rangliste ein Gebot von 0 EUR,
+    # als waere das ein Angebot (Grundsatz 2).
+    # Belegter Anlass: bei hohem Verkehrswert uebersteigt allein das
+    # Hausgeldvorrecht (5 Prozent) die gesamte Kassengrenze.
+    if hoechstgebot is not None and hoechstgebot <= 0:
+        hoechstgebot = hoechstgebot_roh = None
+        warnungen.append(
+            "Mit dieser Kasse ist hier kein Gebot moeglich: Sanierungspuffer und "
+            "Hausgeldvorrecht allein uebersteigen bereits die Kassengrenze von "
+            f"{k.kassengrenze:,.0f} EUR.".replace(",", ".")
+        )
 
     rend = rendite(k, jahreskaltmiete=miete, gik=gik_boden, b=b)
     klasse = renditeklasse(k, rend)

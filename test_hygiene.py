@@ -365,6 +365,41 @@ class TestWohnungseigentumEinheitlich(unittest.TestCase):
         )
 
 
+class TestUnmoeglichesGebot(unittest.TestCase):
+    """Ein Hoechstgebot von 0 EUR ist kein Gebot, sondern die Aussage
+    'mit dieser Kasse geht hier nichts'. Es gehoert als leeres Feld
+    dargestellt, nicht als Zahl."""
+
+    def setUp(self) -> None:
+        self.k = konfig.lade("config.toml")
+
+    def _bewerte(self, verkehrswert: float):
+        import regeln
+        return regeln.bewerte(regeln.Objekt(
+            aktenzeichen="x", land="sachsen", ort="Plauen", einwohner=60000,
+            objektart="Eigentumswohnung", verkehrswert=verkehrswert), self.k)
+
+    def test_hoher_verkehrswert_ergibt_kein_gebot(self) -> None:
+        # 5 Prozent Hausgeldvorrecht von 4,6 Mio uebersteigen die Kasse
+        # um ein Vielfaches.
+        bewertung = self._bewerte(4_614_540.0)
+        self.assertIsNone(bewertung.hoechstgebot)
+        self.assertIsNone(bewertung.hoechstgebot_roh)
+        self.assertTrue(any("kein Gebot moeglich" in w for w in bewertung.warnungen))
+
+    def test_normaler_verkehrswert_ergibt_ein_gebot(self) -> None:
+        bewertung = self._bewerte(35_600.0)
+        self.assertIsNotNone(bewertung.hoechstgebot)
+        self.assertGreater(bewertung.hoechstgebot, 0)
+
+    def test_die_oberflaeche_unterscheidet_offen_von_kein_gebot(self) -> None:
+        import web
+        self.assertIn("kein Gebot", web.stempel(None, True, verkehrswert=4_614_540.0))
+        self.assertIn("offen", web.stempel(None, True, verkehrswert=None))
+        self.assertIn("Kein Gebot möglich",
+                      web.gebotsleiste(2_307_270.0, None, 4_614_540.0))
+
+
 class TestDokumentart(unittest.TestCase):
     """Die frei angehaengten Dateien sind fast immer die Terminsbestimmung
     des Gerichts. Das muss dastehen, sonst liest sich die duenne Ausbeute
