@@ -25,7 +25,7 @@ from pathlib import Path
 
 import konfig
 import web
-from db import Ablage
+from db import Ablage, spaltengrenzen
 from git_ablage import GitAblage
 
 log = logging.getLogger("zvg.dienst")
@@ -124,7 +124,7 @@ def main(argumente: list[str] | None = None) -> int:
     log.info("Konfiguration aus %s (Prüfsumme %s)", k.pfad, k.datei_hash[:16])
 
     datenbank = werte.datenbank or str(k("ablage.datenbank"))
-    ablage = Ablage(datenbank)
+    ablage = Ablage(datenbank, grenzen=spaltengrenzen(k))
     log.info("Datenbank: %s", datenbank)
 
     for verzeichnis in (k("ablage.berichte", None), k("ablage.dokumente", None)):

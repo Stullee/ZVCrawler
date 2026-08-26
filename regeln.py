@@ -519,21 +519,41 @@ class Objekt:
 
     @property
     def ist_wohnungseigentum(self) -> bool | None:
-        """Wohnungseigentum? Aus dem Feld, sonst aus der Objektart erschlossen.
+        """Wohnungseigentum? Aus dem Feld, sonst aus der Objektart erschlossen."""
+        return wohnungseigentum_aus(self.wohnungseigentum, self.objektart)
 
-        Laesst sich beides nicht sagen, bleibt es None - und das
-        Hausgeldvorrecht wird dann als offene Tatsache gefuehrt.
-        """
-        if self.wohnungseigentum is not None:
-            return self.wohnungseigentum
-        if not self.objektart:
-            return None
-        art = self.objektart.lower()
-        if any(w in art for w in ("eigentumswohnung", "wohnungseigentum", "etw", "wohnung")):
-            return True
-        if any(w in art for w in ("einfamilienhaus", "reihenhaus", "wohnhaus", "mehrfamilienhaus", "grundstueck", "grundstück")):
-            return False
+
+#: Objektarten, die auf Wohnungseigentum schliessen lassen, und solche, die
+#: es ausschliessen. Alles andere bleibt offen - geraten wird nichts.
+ART_WOHNUNGSEIGENTUM: tuple[str, ...] = (
+    "eigentumswohnung", "wohnungseigentum", "etw", "wohnung",
+)
+ART_KEIN_WOHNUNGSEIGENTUM: tuple[str, ...] = (
+    "einfamilienhaus", "reihenhaus", "wohnhaus", "mehrfamilienhaus",
+    "grundstueck", "grundstück",
+)
+
+
+def wohnungseigentum_aus(feld: bool | int | None, objektart: str | None) -> bool | None:
+    """Wohnungseigentum aus dem Feld, sonst aus der Objektart erschlossen.
+
+    Diese eine Herleitung gilt ueberall. Rechnete das Dossier anders als die
+    Rangliste, stuende dort ein anderes Hoechstgebot - beim Hausgeldvorrecht
+    macht das bis zu 5 Prozent des Verkehrswerts aus.
+
+    Laesst sich beides nicht sagen, bleibt es None - das Hausgeldvorrecht
+    wird dann als offene Tatsache gefuehrt und nicht angenommen.
+    """
+    if feld is not None:
+        return bool(feld)
+    if not objektart:
         return None
+    art = str(objektart).lower()
+    if any(w in art for w in ART_KEIN_WOHNUNGSEIGENTUM):
+        return False
+    if any(w in art for w in ART_WOHNUNGSEIGENTUM):
+        return True
+    return None
 
 
 def jahreskaltmiete(k: Konfig, objekt: Objekt) -> tuple[float | None, str]:

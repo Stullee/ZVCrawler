@@ -67,6 +67,8 @@ class Ergebnis:
     pdf_gelesen: int = 0
     felder_uebernommen: int = 0
     felder_verworfen: int = 0
+    #: Dokumentart -> Anzahl. Sagt, WAS da gelesen wurde.
+    arten: dict[str, int] = field(default_factory=dict)
     fehler: list[str] = field(default_factory=list)
     roh_schluessel: dict[str, int] = field(default_factory=dict)
 
@@ -195,7 +197,8 @@ class Anreicherung:
             gelesen = False
 
             for url in verweise[:3]:            # hoechstens drei Dateien je Objekt
-                pfad = self._pdf_holen(url, ordner, zeile["aktenzeichen"], ergebnis)
+                pfad = self._pdf_holen(url, ordner, zeile["aktenzeichen"], ergebnis,
+                                       objekt_id=objekt_id)
                 if pfad is None:
                     continue
                 gelesen |= self._auswerten(objekt_id, pfad, ergebnis)
@@ -205,7 +208,7 @@ class Anreicherung:
                 ergebnis.pdf_gelesen += 1
 
     def _pdf_holen(self, url: str, ordner: Path, aktenzeichen: str,
-                   ergebnis: Ergebnis) -> Path | None:
+                   ergebnis: Ergebnis, objekt_id: int | None = None) -> Path | None:
         name = re.sub(r"[^A-Za-z0-9._-]+", "-", f"{aktenzeichen}-{Path(url).name}")[:120]
         if not name.lower().endswith(".pdf"):
             name += ".pdf"
@@ -228,8 +231,11 @@ class Anreicherung:
 
         ziel.write_bytes(rohdaten)
         ergebnis.pdf_geholt += 1
+        # Die Art steht erst fest, wenn der Text gelesen ist - bis dahin
+        # "ungeprueft". Alles pauschal "gutachten" zu nennen, waere eine
+        # Behauptung ueber einen Inhalt, den niemand angesehen hat.
         self.ablage.dokument_sichern(
-            pfad=str(ziel), art="gutachten", quelle=url,
+            pfad=str(ziel), art="ungeprueft", quelle=url, objekt_id=objekt_id,
             sha256=hashlib.sha256(rohdaten).hexdigest(),
         )
         return ziel
@@ -244,6 +250,13 @@ class Anreicherung:
             return False
 
         ergebnis.felder_verworfen += len(ausgewertet.verworfen)
+        ergebnis.arten[ausgewertet.art] = ergebnis.arten.get(ausgewertet.art, 0) + 1
+        dokument_id = self.ablage.dokument_sichern(
+            pfad=str(pfad), art=ausgewertet.art, objekt_id=objekt_id,
+        )
+        if ausgewertet.art == "terminsbestimmung":
+            log.info("%s ist die Terminsbestimmung, kein Gutachten - "
+                     "Hausgeld und Miete stehen dort nicht", pfad.name)
 
         felder: dict[str, Any] = {}
         quellen: dict[str, str] = {}
@@ -258,7 +271,7 @@ class Anreicherung:
                 continue
             felder[spalte] = eintrag.wert
             quellen[spalte] = Herkunft.GUTACHTEN.value
-            self._feld_vermerken(objekt_id, eintrag)
+            self._feld_vermerken(objekt_id, eintrag, dokument_id)
             ergebnis.felder_uebernommen += 1
 
         zustand = " | ".join(
@@ -276,14 +289,20 @@ class Anreicherung:
         self.ablage.objekt_sichern(felder, quellen)
         return True
 
-    def _feld_vermerken(self, objekt_id: int, eintrag: Any) -> None:
+    def _feld_vermerken(self, objekt_id: int, eintrag: Any,
+                        dokument_id: int | None = None) -> None:
         """Haelt Wert, Zitat und Weg je Feld fest - ein Feld ohne Zitat
-        haette den Gutachtenleser gar nicht erst verlassen."""
+        haette den Gutachtenleser gar nicht erst verlassen.
+
+        Die Datei gehoert dazu: ein Zitat ohne die Datei, aus der es stammt,
+        laesst sich nicht nachschlagen.
+        """
         with self.ablage.schreiben() as verbindung:
             verbindung.execute(
-                "INSERT INTO gutachten_feld (objekt_id, feld, wert, zitat, seite, weg,"
-                " zitat_geprueft, erfasst_am) VALUES (?,?,?,?,?,?,?,?)",
-                (objekt_id, eintrag.feld, str(eintrag.wert), eintrag.zitat,
+                "INSERT OR REPLACE INTO gutachten_feld (objekt_id, dokument_id, feld,"
+                " wert, zitat, seite, weg, zitat_geprueft, erfasst_am)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
+                (objekt_id, dokument_id, eintrag.feld, str(eintrag.wert), eintrag.zitat,
                  eintrag.seite, eintrag.weg, 1 if eintrag.zitat_geprueft else 0, jetzt()),
             )
 
@@ -299,10 +318,12 @@ class Anreicherung:
         self.detailseiten(ergebnis)
         self.gutachten(ergebnis)
         if ergebnis.detailseiten or ergebnis.pdf_geholt:
+            arten = ", ".join(f"{anzahl}x {art}" for art, anzahl
+                              in sorted(ergebnis.arten.items())) or "keine"
             log.info(
-                "Anreicherung: %d Detailseiten, %d PDF geholt, %d gelesen, "
+                "Anreicherung: %d Detailseiten, %d PDF geholt, %d gelesen (%s), "
                 "%d Felder uebernommen, %d verworfen",
                 ergebnis.detailseiten, ergebnis.pdf_geholt, ergebnis.pdf_gelesen,
-                ergebnis.felder_uebernommen, ergebnis.felder_verworfen,
+                arten, ergebnis.felder_uebernommen, ergebnis.felder_verworfen,
             )
         return ergebnis

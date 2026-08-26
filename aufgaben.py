@@ -87,6 +87,13 @@ def erzeuge(
 
     tage_bis = (termintag - heute).days
 
+    # Ein Termin, der vorbei ist, erzeugt keine Aufgabe mehr. Ohne diese
+    # Sperre entstanden Akteneinsichten mit einer Frist in der Vergangenheit -
+    # 103 davon standen im Betriebsbericht als "ueberfaellig", obwohl nichts
+    # zu tun war. Eine Frist, die nie erfuellbar war, ist keine Aufgabe.
+    if tage_bis < 0:
+        return liste
+
     # 1. Neuer Kandidat mit Termin -> sofort anrufen
     if True:
         liste.append({
@@ -168,10 +175,18 @@ def sichern(ablage: Any, objekt_id: int | None, liste: list[dict[str, Any]]) -> 
     with ablage.schreiben() as verbindung:
         for aufgabe in liste:
             vorhanden = verbindung.execute(
-                "SELECT id FROM aufgabe WHERE objekt_id IS ? AND titel = ?",
+                "SELECT id, status FROM aufgabe WHERE objekt_id IS ? AND titel = ?",
                 (objekt_id, aufgabe["titel"]),
             ).fetchone()
-            if vorhanden:
+            if vorhanden is not None:
+                # Eine verfallene Aufgabe lebt wieder auf, wenn ihr Anlass
+                # zurueckkommt - etwa weil ein neuer Termin angesetzt wurde
+                # oder eine Ablehnung durch einen neuen Regelstand kippt.
+                if vorhanden["status"] == "verfallen":
+                    verbindung.execute(
+                        "UPDATE aufgabe SET status = 'offen', faellig = ? WHERE id = ?",
+                        (aufgabe["faellig"], vorhanden["id"]),
+                    )
                 continue
             verbindung.execute(
                 "INSERT INTO aufgabe (objekt_id, titel, beschreibung, faellig, status,"
@@ -208,15 +223,24 @@ def aktualisiere(k: Konfig, ablage: object, heute: date | None = None) -> int:
     heute = heute or date.today()
     neu = 0
 
+    # Der NAECHSTE Termin zaehlt, nicht irgendeiner: fuehrt ein Objekt einen
+    # ersten und einen zweiten Termin, haengen alle Fristen am kommenden.
+    # Ohne die Auswahl griff hier ein beliebiger Datensatz der Gruppe.
     zeilen = ablage.alle(
         "SELECT o.id, o.aktenzeichen, o.ort, o.gericht, o.gutachten_gelesen,"
-        "       o.akteneinsicht_am, t.datum AS termin,"
+        "       o.akteneinsicht_am,"
+        "       coalesce("
+        "         (SELECT min(t.datum) FROM termin t"
+        "           WHERE t.objekt_id = o.id AND t.datum >= ?),"
+        "         (SELECT max(t.datum) FROM termin t WHERE t.objekt_id = o.id)"
+        "       ) AS termin,"
         "       (SELECT b.status FROM bewertung b WHERE b.objekt_id = o.id"
         "         ORDER BY b.id DESC LIMIT 1) AS status"
         "  FROM objekt o"
-        "  JOIN termin t ON t.objekt_id = o.id"
-        " WHERE t.datum IS NOT NULL"
-        " GROUP BY o.id"
+        " WHERE (o.aufgehoben IS NULL OR o.aufgehoben = 0)"
+        "   AND EXISTS (SELECT 1 FROM termin t"
+        "                WHERE t.objekt_id = o.id AND t.datum IS NOT NULL)",
+        heute.isoformat(),
     )
     for zeile in zeilen:
         liste = erzeuge(
@@ -230,7 +254,40 @@ def aktualisiere(k: Konfig, ablage: object, heute: date | None = None) -> int:
             heute=heute,
         )
         neu += sichern(ablage, int(zeile["id"]), liste)
+    verfallen_lassen(ablage, heute=heute)
     return neu
+
+
+def verfallen_lassen(ablage: object, heute: date | None = None) -> int:
+    """Schliesst offene Aufgaben, deren Anlass weg ist.
+
+    Anlass weg heisst: der Termin ist vorbei, oder der Termin wurde
+    aufgehoben. Solche Aufgaben werden NICHT geloescht, sondern auf
+    'verfallen' gesetzt - was einmal dastand, bleibt nachlesbar, und
+    kommt der Anlass zurueck, lebt die Aufgabe wieder auf.
+
+    Ohne das waechst die Liste mit jedem Terminkalender weiter: 988 offene
+    Aufgaben, davon 103 mit einer Frist, die niemand mehr einhalten kann.
+    """
+    from db import jetzt
+
+    heute = heute or date.today()
+    with ablage.schreiben() as verbindung:
+        zeiger = verbindung.execute(
+            "UPDATE aufgabe SET status = 'verfallen', erledigt_am = ?"
+            " WHERE status = 'offen' AND objekt_id IS NOT NULL"
+            "   AND objekt_id IN ("
+            "     SELECT o.id FROM objekt o WHERE o.aufgehoben = 1"
+            "     UNION"
+            "     SELECT o.id FROM objekt o"
+            "      WHERE EXISTS (SELECT 1 FROM termin t WHERE t.objekt_id = o.id"
+            "                     AND t.datum IS NOT NULL)"
+            "        AND NOT EXISTS (SELECT 1 FROM termin t WHERE t.objekt_id = o.id"
+            "                         AND t.datum >= ?)"
+            "   )",
+            (jetzt(), heute.isoformat()),
+        )
+    return int(zeiger.rowcount or 0)
 
 
 def erledige(ablage: object, aufgabe_id: int, k: Konfig | None = None,

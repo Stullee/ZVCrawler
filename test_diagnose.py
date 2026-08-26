@@ -262,9 +262,32 @@ class TestFerndiagnose(unittest.TestCase):
         }))
         text = diagnose._quellfelder(self.ablage)
         self.assertIn("`municipality`", text, "Der Schlüssel der Quelle muss dastehen.")
-        self.assertIn("← kam nie an", text)
+        self.assertIn("kein gelesener Schlüssel dafür in der Liste", text)
+        # municipality fuehrt die Quelle, gelesen wird es nicht - genau das
+        # muss der Bericht sagen, sonst sucht man den Fehler bei der Quelle.
+        self.assertIn("`municipality`", text)
+        self.assertIn("die niemand liest", text)
         zeile = next(z for z in text.splitlines() if z.startswith("| ort "))
-        self.assertIn("← kam nie an", zeile)
+        self.assertIn("kein gelesener Schlüssel", zeile)
+
+    def test_quellfeld_mit_unbrauchbarem_rohwert(self) -> None:
+        """Der Schluessel war da, der Wert kam nicht durch - das ist etwas
+        anderes als eine Quelle, die nichts liefert. Der Rohwert muss dastehen."""
+        lauf_id = self.ablage.lauf_beginnen()
+        self.ablage.lauf_beenden(lauf_id, status="fertig", roh_felder=json.dumps({
+            "schluessel": {"aktenzeichen": 30, "verkehrswert_zahl": 30},
+            "belegt": {"aktenzeichen": 30},
+            "ungenutzt": {"verkehrswert": 30},
+            "beispiele": {"verkehrswert": ["verkehrswert_zahl=0"]},
+            "verworfen": {"ohne Aktenzeichen": 17},
+            "gesichtet": 30,
+        }))
+        text = diagnose._quellfelder(self.ablage)
+        zeile = next(z for z in text.splitlines() if z.startswith("| verkehrswert "))
+        self.assertIn("30× nicht verwertbar", zeile)
+        self.assertIn("verkehrswert_zahl=0", zeile)
+        self.assertIn("17", text)
+        self.assertIn("ohne Aktenzeichen", text)
 
     def test_quellfelder_bei_html_rueckfallebene(self) -> None:
         lauf_id = self.ablage.lauf_beginnen()

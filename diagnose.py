@@ -473,7 +473,25 @@ def _feldabdeckung(ablage: Any) -> str:
         balken = "█" * round(anteil * 12) + "·" * (12 - round(anteil * 12))
         merker = " **← fehlt ganz**" if anzahl == 0 else ""
         teile.append(f"| {feld} | {anzahl} | {anteil:.0%} | `{balken}`{merker} |")
+
+    # Wohnungseigentum steht selten als eigenes Feld da, laesst sich aber aus
+    # der Objektart erschliessen - und genau so rechnet die Anwendung. Ohne
+    # diese Zeile sieht die Abdeckung schlechter aus, als die Rechnung ist.
+    teile.append(_abgeleitetes_wohnungseigentum(ablage, gesamt))
     return "\n".join(teile)
+
+
+def _abgeleitetes_wohnungseigentum(ablage: Any, gesamt: int) -> str:
+    from regeln import wohnungseigentum_aus
+
+    bekannt = sum(
+        1 for z in ablage.alle("SELECT wohnungseigentum, objektart FROM objekt")
+        if wohnungseigentum_aus(z["wohnungseigentum"], z["objektart"]) is not None
+    )
+    anteil = bekannt / gesamt if gesamt else 0.0
+    balken = "█" * round(anteil * 12) + "·" * (12 - round(anteil * 12))
+    return (f"| wohnungseigentum *(aus der Objektart erschlossen)* | {bekannt} | "
+            f"{anteil:.0%} | `{balken}` |")
 
 
 def _streuung(ablage: Any) -> str:
@@ -544,6 +562,66 @@ def _streuung(ablage: Any) -> str:
     return "\n".join(teile)
 
 
+#: Wie die erkannten Dokumentarten im Bericht heissen.
+ARTNAMEN: dict[str, str] = {
+    "verkehrswertgutachten": "Verkehrswertgutachten",
+    "terminsbestimmung": "Terminsbestimmung des Gerichts",
+    "expose": "Exposé",
+    "unbekannt": "ohne erkennbares Kennzeichen",
+    "ungeprueft": "noch nicht gelesen",
+    "dossier": "Dossier (selbst erzeugt)",
+}
+
+
+def _dokumentarten(ablage: Any) -> list[str]:
+    """Was in den abgelegten Dateien ueberhaupt drinsteht.
+
+    Das ist die Antwort auf 'warum liefert die Anreicherung so wenig'. Die
+    frei angehaengten Dateien sind fast immer die Terminsbestimmung, nicht
+    das Verkehrswertgutachten - Hausgeld und Ist-Miete stehen dort einfach
+    nicht. Ohne diese Aufteilung sieht es nach einem Fehler des Lesers aus.
+    """
+    zeilen = ablage.alle(
+        "SELECT art, count(*) AS anzahl FROM dokument GROUP BY art ORDER BY anzahl DESC")
+    if not zeilen:
+        return []
+    teile = ["", "**Was in den Dateien steht:**", "", "| Art | Dateien |", "|---|---:|"]
+    teile += [f"| {ARTNAMEN.get(str(z['art']), str(z['art']))} | {z['anzahl']} |"
+              for z in zeilen]
+    gutachten = sum(int(z["anzahl"]) for z in zeilen
+                    if str(z["art"]) == "verkehrswertgutachten")
+    if not gutachten:
+        teile += ["", "**Kein einziges Verkehrswertgutachten dabei.** Das ist kein Fehler "
+                      "der Anwendung, sondern die Lage: das Gutachten liegt beim "
+                      "Amtsgericht aus. Hausgeld, Abteilung II und die WEG-Protokolle "
+                      "kommen deshalb weiter nur über die Akteneinsicht."]
+    return teile
+
+
+def _fundstellen(ablage: Any, anzahl: int = 6) -> list[str]:
+    """Die Zitate hinter den gelesenen Feldern - zum Gegenlesen.
+
+    Eine Zahl ohne ihre Fundstelle laesst sich nicht pruefen. Gerade bei
+    Flaeche und Miete ist die Verwechslungsgefahr gross (Wohnflaeche gegen
+    Grundstuecksflaeche, Jahresmiete gegen Vervielfaeltiger).
+    """
+    zeilen = ablage.alle(
+        "SELECT g.feld, g.wert, g.zitat, o.aktenzeichen"
+        "  FROM gutachten_feld g LEFT JOIN objekt o ON o.id = g.objekt_id"
+        " WHERE g.feld IN ('flaeche','ist_miete_jahr','hausgeld_monat',"
+        "                  'bog_instandsetzung','vervielfaeltiger')"
+        f" ORDER BY g.id DESC LIMIT {int(anzahl)}"
+    )
+    if not zeilen:
+        return []
+    teile = ["", "**Fundstellen der gelesenen Zahlen** (zum Gegenlesen):", ""]
+    for z in zeilen:
+        zitat = " ".join(str(z["zitat"] or "").split())[:160].replace("|", "\\|")
+        teile.append(f"- `{z['aktenzeichen'] or '?'}` · **{z['feld']} = {z['wert']}** "
+                     f"— „{zitat}“")
+    return teile
+
+
 def _anreicherung(ablage: Any) -> str:
     """Wie weit die Anreicherung ueber Detailseiten und Gutachten gediehen ist.
 
@@ -562,15 +640,16 @@ def _anreicherung(ablage: Any) -> str:
     mit_pdf = ablage.wert(
         "SELECT count(*) FROM objekt WHERE pdf_links IS NOT NULL"
         "   AND pdf_links <> '[]' AND pdf_links <> ''") or 0
-    dateien = ablage.wert("SELECT count(*) FROM dokument WHERE art = 'gutachten'") or 0
+    dateien = ablage.wert("SELECT count(*) FROM dokument") or 0
     felder = ablage.wert("SELECT count(*) FROM gutachten_feld") or 0
 
     teile = [
         f"- Detailseite geholt: **{detail}** von {gesamt}",
         f"- mit Dateiverweis: **{mit_pdf}**",
-        f"- Gutachten ausgewertet: **{gutachten}**, {dateien} Datei(en) abgelegt",
-        f"- Felder aus Gutachten: **{felder}**",
+        f"- Datei ausgewertet bei: **{gutachten}** Objekt(en), {dateien} Datei(en) abgelegt",
+        f"- Felder aus Dokumenten: **{felder}**",
     ]
+    teile += _dokumentarten(ablage)
 
     if felder:
         zeilen = ablage.alle(
@@ -583,6 +662,7 @@ def _anreicherung(ablage: Any) -> str:
                   "|---|---:|---:|---:|"]
         teile += [f"| {z['feld']} | {z['anzahl']} | {z['geprueft']} | {z['vom_modell']} |"
                   for z in zeilen]
+        teile += _fundstellen(ablage)
     elif detail == 0:
         teile += ["", "**Es wurde noch keine Detailseite geholt.** Ohne sie gibt es keine "
                       "Dateiverweise, ohne die kein Gutachten und ohne das keine Fläche, "
@@ -610,6 +690,37 @@ def _laender(ablage: Any) -> str:
         teile.append(f"| {z['land']} | {z['anzahl']} | {z['ohne_vw']} | {z['ohne_ort']} | "
                      f"{str(z['zuletzt'] or '')[:16]} |")
     return "\n".join(teile)
+
+
+def _ungelesene_schluessel(schluessel: dict[str, int]) -> list[str]:
+    """Schluessel der Quelle, fuer die der Parser keinen Aliasnamen kennt.
+
+    Das ist die einzige Stelle, an der sich aus der Ferne sagen laesst, ob ein
+    leeres Feld an der Quelle liegt oder an FELD_ALIASE in parse.py. Steht ein
+    brauchbarer Name in dieser Liste, ist es ein Fehler des Parsers.
+    """
+    if not schluessel:
+        return []
+    import parse
+
+    bekannt = {name.lower() for namen in parse.FELD_ALIASE.values() for name in namen}
+    # Schluessel, die ausdruecklich nicht gelesen werden sollen (Paragraph 13:
+    # keine Premium-Inhalte) oder die nichts ueber das Objekt sagen.
+    ohne_belang = {"is_new", "database_insert_date", "id", "premium_content_preis",
+                   "image_download_urls", "video_link", "koordinaten"}
+    offen = sorted(
+        (name, anzahl) for name, anzahl in schluessel.items()
+        if name.lower() not in bekannt and name.lower() not in ohne_belang
+    )
+    if not offen:
+        return []
+    teile = ["", "**Schlüssel, die die Quelle führt und die niemand liest:**", "",
+             "| Schlüssel | Vorkommen |", "|---|---:|"]
+    teile += [f"| `{name}` | {anzahl} |" for name, anzahl in offen]
+    teile += ["", "Steht hier ein Name, der zu einem der obigen Felder gehört, fehlt "
+                  "er in `FELD_ALIASE` in `parse.py` — das ist ein Fehler des Parsers, "
+                  "nicht der Quelle."]
+    return teile
 
 
 def _quellfelder(ablage: Any) -> str:
@@ -648,13 +759,47 @@ def _quellfelder(ablage: Any) -> str:
         teile.append("_Die Quelle lieferte kein JSON – der Parser lief auf der "
                      "HTML-Rückfallebene._")
 
+    ungenutzt = daten.get("ungenutzt") or {}
+    beispiele = daten.get("beispiele") or {}
+    verworfen = daten.get("verworfen") or {}
+
+    # Welche Felder die Trefferliste ueberhaupt fuehren KANN. Was hier nicht
+    # steht, kommt erst von der Detailseite oder aus dem Gutachten - "kam nie
+    # an" waere dort eine falsche Anklage.
+    aus_der_liste = ("aktenzeichen", "ort", "plz", "strasse", "objektart",
+                     "verkehrswert", "termin", "gericht", "url")
+    spaeter = {"flaeche": "erst aus dem Gutachten",
+               "pdf_links": "erst von der Detailseite"}
+
     teile += ["", "**Davon beim Objekt angekommen:**", "",
-              "| Feld | belegt |", "|---|---:|"]
-    for feld in ("aktenzeichen", "ort", "plz", "strasse", "objektart", "verkehrswert",
-                 "flaeche", "termin", "gericht", "url", "pdf_links"):
+              "| Feld | belegt | Befund |", "|---|---:|---|"]
+    for feld in aus_der_liste:
         anzahl = belegt.get(feld, 0)
-        merker = " **← kam nie an**" if not anzahl else ""
-        teile.append(f"| {feld} | {anzahl}{merker} |")
+        offen = ungenutzt.get(feld, 0)
+        if anzahl and not offen:
+            befund = ""
+        elif offen:
+            # Der Schluessel war da, der Wert kam nicht durch. Genau hier
+            # sagt der Rohwert, woran es lag.
+            muster = "; ".join(f"`{b}`" for b in (beispiele.get(feld) or [])[:3])
+            befund = f"**{offen}× nicht verwertbar**" + (f" — {muster}" if muster else "")
+        elif not anzahl:
+            befund = "**kein gelesener Schlüssel dafür in der Liste**"
+        else:
+            befund = ""
+        teile.append(f"| {feld} | {anzahl} | {befund} |")
+
+    for feld, woher in spaeter.items():
+        anzahl = belegt.get(feld, 0)
+        teile.append(f"| {feld} | {anzahl} | die Trefferliste führt das nicht — {woher} |")
+
+    teile += _ungelesene_schluessel(schluessel)
+
+    if verworfen:
+        gesamt_verworfen = sum(int(v) for v in verworfen.values())
+        teile += ["", f"**{gesamt_verworfen} Eintrag/Einträge wurden gar nicht erst "
+                      f"zum Objekt:**", ""]
+        teile += [f"- {grund}: {anzahl}" for grund, anzahl in sorted(verworfen.items())]
     return "\n".join(teile)
 
 
@@ -679,14 +824,29 @@ def _aufgabenlage(ablage: Any) -> str:
     offen = ablage.wert("SELECT count(*) FROM aufgabe WHERE status = 'offen'") or 0
     ueberfaellig = ablage.wert(
         "SELECT count(*) FROM aufgabe WHERE status = 'offen' AND faellig < ?", heute) or 0
-    erledigt = ablage.wert("SELECT count(*) FROM aufgabe WHERE status <> 'offen'") or 0
+    erledigt = ablage.wert("SELECT count(*) FROM aufgabe WHERE status = 'erledigt'") or 0
+    verfallen = ablage.wert("SELECT count(*) FROM aufgabe WHERE status = 'verfallen'") or 0
+    # Die naechste Frist, die noch vor einem liegt. Die aelteste offene waere
+    # bei ueberfaelligen Aufgaben ein Datum aus der Vergangenheit - das als
+    # "naechste Frist" auszugeben, ist irrefuehrend.
     naechste = ablage.eine(
-        "SELECT faellig, titel FROM aufgabe WHERE status = 'offen' AND faellig IS NOT NULL"
-        " ORDER BY faellig LIMIT 1")
+        "SELECT faellig, titel FROM aufgabe WHERE status = 'offen'"
+        "   AND faellig IS NOT NULL AND faellig >= ? ORDER BY faellig LIMIT 1", heute)
+    aeltste = ablage.eine(
+        "SELECT faellig, titel FROM aufgabe WHERE status = 'offen'"
+        "   AND faellig IS NOT NULL AND faellig < ? ORDER BY faellig LIMIT 1", heute)
     zeilen = [f"- offen: **{offen}**, davon ueberfaellig: **{ueberfaellig}**",
-              f"- erledigt: {erledigt}"]
+              f"- erledigt: {erledigt}, verfallen: {verfallen}"]
     if naechste:
         zeilen.append(f"- naechste Frist: {naechste['faellig']} — {naechste['titel']}")
+    else:
+        zeilen.append("- naechste Frist: keine, die noch vor einem liegt")
+    if aeltste:
+        zeilen.append(f"- aelteste ueberfaellige: {aeltste['faellig']} — {aeltste['titel']}")
+    if verfallen:
+        zeilen.append("- *Verfallen* heisst: der Termin ist vorbei oder wurde aufgehoben. "
+                      "Die Aufgabe bleibt nachlesbar und lebt wieder auf, wenn ein neuer "
+                      "Termin angesetzt wird.")
     return "\n".join(zeilen)
 
 
@@ -706,9 +866,15 @@ def _regelstaende(ablage: Any) -> str:
     zeilen = ablage.alle("SELECT * FROM regelstand ORDER BY id DESC LIMIT 5")
     if not zeilen:
         return "_Kein Regelstand erfasst._"
-    teile = ["| Nr. | Datum | Pruefsumme | Begruendung |", "|---:|---|---|---|"]
-    teile += [f"| {z['id']} | {z['datum']} | `{z['datei_hash'][:16]}` | "
-              f"{(z['begruendung'] or z['aenderung'] or '—')[:80]} |" for z in zeilen]
+    teile = ["| Nr. | Datum | Pruefsumme | Begründung | Was sich geändert hat |",
+             "|---:|---|---|---|---|"]
+    for z in zeilen:
+        # Die Begruendung traegt der Nutzer ein, die Aenderung rechnet die
+        # Anwendung aus. Drei Staende mit derselben Begruendung sagen sonst
+        # nichts darueber, welche Schwelle verschoben wurde.
+        geaendert = str(z["aenderung"] or "—").replace("|", "\\|")[:200]
+        teile.append(f"| {z['id']} | {z['datum']} | `{z['datei_hash'][:16]}` | "
+                     f"{(z['begruendung'] or '—')[:60]} | {geaendert} |")
     aktuell = zeilen[0]["id"]
     kippend = ablage.kippende_ablehnungen(aktuell)
     if kippend:
@@ -918,7 +1084,7 @@ def main(argumente: list[str] | None = None) -> int:
     ring_einhaengen()
 
     import konfig as konfig_modul
-    from db import Ablage
+    from db import Ablage, spaltengrenzen
 
     try:
         k = konfig_modul.lade(werte.konfig)
@@ -926,7 +1092,8 @@ def main(argumente: list[str] | None = None) -> int:
         print(f"Die Konfiguration liess sich nicht laden: {fehler}", file=sys.stderr)
         return 2
 
-    ablage = Ablage(werte.datenbank or str(k("ablage.datenbank")))
+    ablage = Ablage(werte.datenbank or str(k("ablage.datenbank")),
+                    grenzen=spaltengrenzen(k))
     try:
         text = erzeuge(k, ablage, voll=werte.voll)
     finally:

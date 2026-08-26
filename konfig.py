@@ -12,7 +12,7 @@ import hashlib
 import os
 import shutil
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any, Iterator
@@ -49,6 +49,11 @@ class Regelstand:
     aenderung: str
     begruendung: str
     id: int | None = None
+    #: Alle Einstellungen flach als Punktpfad -> Wert. Damit laesst sich
+    #: sagen, WAS sich gegenueber dem vorigen Stand geaendert hat. Ohne das
+    #: stehen drei Regelstaende mit derselben Begruendung nebeneinander und
+    #: niemand weiss mehr, welche Schwelle verschoben wurde.
+    werte: dict[str, Any] = field(default_factory=dict)
 
 
 class Konfig:
@@ -133,7 +138,22 @@ class Konfig:
             datum=date.today().isoformat(),
             aenderung=aenderung,
             begruendung=str(self("regelstand_begruendung", "")),
+            werte=self.flach(),
         )
+
+    def flach(self) -> dict[str, Any]:
+        """Alle Einstellungen als Punktpfad -> Wert, ohne Abschnitte."""
+        ergebnis: dict[str, Any] = {}
+
+        def geh(knoten: Any, praefix: str) -> None:
+            if isinstance(knoten, dict):
+                for name, wert in knoten.items():
+                    geh(wert, f"{praefix}.{name}" if praefix else str(name))
+            else:
+                ergebnis[praefix] = knoten
+
+        geh(self.daten, "")
+        return ergebnis
 
     # -- Abgeleitete Groessen, die ueberall gebraucht werden -----------------
 

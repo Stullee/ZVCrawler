@@ -69,6 +69,8 @@ class Gutachten:
     hinweise: list[str] = field(default_factory=list)
     modell_benutzt: bool = False
     tokens: tuple[int, int] = (0, 0)
+    #: Was fuer ein Schriftstueck das ueberhaupt ist. Siehe DOKUMENTARTEN.
+    art: str = "unbekannt"
 
     def wert(self, feld: str) -> Any:
         eintrag = self.felder.get(feld)
@@ -241,6 +243,57 @@ def _zitat_gefunden(zitat: str, text: str, mindestaehnlichkeit: float) -> bool:
 # ---------------------------------------------------------------------------
 
 
+# ===========================================================================
+#  Was fuer ein Schriftstueck ist das ueberhaupt?
+# ===========================================================================
+#
+# Die frei angehaengten Dateien einer Trefferliste sind in aller Regel die
+# Terminsbestimmung des Gerichts, nicht das Verkehrswertgutachten. Das ist
+# kein Fehler der Anwendung, sondern die Lage: das Gutachten liegt meist nur
+# beim Amtsgericht aus. Es muss aber DASTEHEN - sonst liest sich
+# "15 Gutachten ausgewertet, 16 Felder" wie ein Versagen des Lesers, obwohl
+# in den Dateien schlicht nichts von dem steht, was gesucht wird.
+#
+# Reihenfolge zaehlt: das erste zutreffende Kennzeichen gewinnt.
+DOKUMENTARTEN: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("verkehrswertgutachten", (
+        r"Verkehrswertgutachten",
+        r"Gutachten\s+(?:ü|ue)ber\s+den\s+Verkehrswert",
+        r"Wertermittlungsstichtag",
+        r"Ertragswertverfahren",
+        r"Sachwertverfahren",
+        r"(?:§|Paragraph)\s*194\s+BauGB",
+    )),
+    ("terminsbestimmung", (
+        r"Terminsbestimmung",
+        r"Im\s+Wege\s+der\s+Zwangsvollstreckung\s+soll",
+        r"Versteigerungstermin\s+bestimmt",
+        r"Zwangsversteigerungstermin",
+        r"Aufforderung\s+zur\s+Anmeldung",
+    )),
+    ("expose", (
+        r"Expos(?:é|e|ee)\b",
+        r"Objektbeschreibung",
+    )),
+)
+
+
+def dokumentart(text: str) -> str:
+    """Ordnet ein PDF ein. Kein Kennzeichen gefunden -> 'unbekannt'.
+
+    Geraten wird nicht: 'unbekannt' ist eine gueltige Antwort und heisst
+    genau das - die Datei traegt keines der bekannten Kennzeichen.
+    """
+    if not text or len(text.strip()) < 40:
+        return "unbekannt"
+    anfang = text[:20000]
+    for art, kennzeichen in DOKUMENTARTEN:
+        for muster in kennzeichen:
+            if re.search(muster, anfang, re.IGNORECASE):
+                return art
+    return "unbekannt"
+
+
 def lies(
     pfad: str | Path,
     k: Konfig,
@@ -253,7 +306,14 @@ def lies(
     text, seiten = pdf_text(pfad, k)
     hat_text = len(text.strip()) >= 200
 
-    ergebnis = Gutachten(pfad=str(pfad), text=text, seiten=seiten, hat_textebene=hat_text)
+    ergebnis = Gutachten(pfad=str(pfad), text=text, seiten=seiten, hat_textebene=hat_text,
+                         art=dokumentart(text))
+    if ergebnis.art == "terminsbestimmung":
+        ergebnis.hinweise.append(
+            "Das ist die Terminsbestimmung des Gerichts, kein Verkehrswertgutachten. "
+            "Hausgeld, Ist-Miete und Instandsetzungskosten stehen dort nicht - "
+            "dafuer bleibt die Akteneinsicht beim Amtsgericht."
+        )
     if not hat_text:
         ergebnis.hinweise.append(
             "Das PDF hat keine Textebene - reines Bild. Die Suchmuster koennen nicht "

@@ -14,11 +14,14 @@ Ohne diese Trennung wird aus einer Schaetzung nach drei Wochen ein Fakt.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterator
+
+log = logging.getLogger("zvg.db")
 
 SCHEMA = """
 PRAGMA journal_mode = WAL;
@@ -31,7 +34,10 @@ CREATE TABLE IF NOT EXISTS regelstand (
     datei_hash  TEXT NOT NULL UNIQUE,
     aenderung   TEXT NOT NULL DEFAULT '',
     begruendung TEXT NOT NULL DEFAULT '',
-    erfasst_am  TEXT NOT NULL
+    erfasst_am  TEXT NOT NULL,
+    -- Alle Einstellungen flach, als JSON. Nur damit laesst sich beim
+    -- naechsten Stand sagen, WELCHE Schwelle sich verschoben hat.
+    werte       TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE TABLE IF NOT EXISTS objekt (
@@ -53,6 +59,9 @@ CREATE TABLE IF NOT EXISTS objekt (
     sanierungsjahr INTEGER,
     denkmal       INTEGER,
     innenbesichtigung INTEGER,
+    -- Wahrheitswert der Trefferliste zur Besichtigung. Bewusst getrennt von
+    -- innenbesichtigung: was die Quelle damit meint, ist nicht belegt.
+    besichtigung_quelle INTEGER,
     vermietet     INTEGER,
     leerstand     INTEGER,
     abgeschlossen INTEGER,
@@ -144,11 +153,15 @@ CREATE TABLE IF NOT EXISTS aufgabe (
 );
 CREATE INDEX IF NOT EXISTS ix_aufgabe_faellig ON aufgabe(status, faellig);
 
+-- uhrzeit hat einen Vorgabewert und ist NICHT NULL. In SQLite gelten zwei
+-- NULL als verschieden - eine UNIQUE-Bedingung ueber eine NULL-Spalte greift
+-- deshalb nie. Belegt: 791 Objekte hatten 5588 Terminzeilen, weil jeder Lauf
+-- die gleiche Zeile erneut anlegte.
 CREATE TABLE IF NOT EXISTS termin (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     objekt_id     INTEGER NOT NULL REFERENCES objekt(id) ON DELETE CASCADE,
     datum         TEXT,
-    uhrzeit       TEXT,
+    uhrzeit       TEXT NOT NULL DEFAULT '',
     gericht       TEXT,
     saal          TEXT,
     art           TEXT,             -- erster Termin, zweiter Termin, Vortermin
@@ -228,6 +241,33 @@ CREATE INDEX IF NOT EXISTS ix_lauf_beginn ON lauf(beginn DESC);
 """
 
 
+#: Spalte der Tabelle objekt -> Schluessel unter [gutachten.grenzen].
+#: Was hier steht, wird beim Start gegen seine Grenzen geprueft.
+GRENZSPALTEN: dict[str, str] = {
+    "verkehrswert": "verkehrswert",
+    "flaeche": "flaeche",
+    "ist_miete": "jahresmiete",
+    "hausgeld": "hausgeld",
+    "bog_instandsetzung": "bog",
+    "vervielfaeltiger": "vervielfaeltiger",
+    "baujahr": "baujahr",
+}
+
+
+def spaltengrenzen(k: Any) -> dict[str, tuple[float, float]]:
+    """Liest die Plausibilitaetsgrenzen aus der Konfiguration.
+
+    Grundsatz 3: kein Schwellenwert im Code. Fehlt eine Grenze, wird die
+    Spalte nicht geprueft - geraten wird nichts.
+    """
+    grenzen: dict[str, tuple[float, float]] = {}
+    for spalte, schluessel in GRENZSPALTEN.items():
+        werte = k(f"gutachten.grenzen.{schluessel}", None)
+        if werte and len(werte) == 2:
+            grenzen[spalte] = (float(werte[0]), float(werte[1]))
+    return grenzen
+
+
 def jetzt() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
@@ -235,13 +275,19 @@ def jetzt() -> str:
 class Ablage:
     """Zugriff auf die Datenbank. Absichtlich duenn - kein ORM."""
 
-    def __init__(self, pfad: str | Path) -> None:
+    def __init__(self, pfad: str | Path,
+                 grenzen: dict[str, tuple[float, float]] | None = None) -> None:
+        # Die Plausibilitaetsgrenzen kommen aus config.toml (Grundsatz 3).
+        # Ohne uebergebene Grenzen wird nur entdoppelt, nicht geprueft - die
+        # Ablage erfindet keine Schwellenwerte.
+        self.grenzen = dict(grenzen or {})
         self.pfad = Path(pfad)
         self.pfad.parent.mkdir(parents=True, exist_ok=True)
         self.verbindung = sqlite3.connect(str(self.pfad), check_same_thread=False)
         self.verbindung.row_factory = sqlite3.Row
         self.verbindung.executescript(SCHEMA)
         self._nachruesten()
+        self.aufgeraeumt = self._aufraeumen()
         self.verbindung.commit()
 
     #: Spalten, die spaeter dazugekommen sind. CREATE TABLE IF NOT EXISTS
@@ -252,6 +298,8 @@ class Ablage:
         ("lauf", "roh_felder", "TEXT"),
         ("objekt", "detail_geholt_am", "TEXT"),
         ("objekt", "gutachten_geholt_am", "TEXT"),
+        ("objekt", "besichtigung_quelle", "INTEGER"),
+        ("regelstand", "werte", "TEXT"),
     )
 
     def _nachruesten(self) -> None:
@@ -265,6 +313,103 @@ class Ablage:
                 self.verbindung.execute(
                     f"ALTER TABLE {tabelle} ADD COLUMN {spalte} {typ}"
                 )
+
+    #: Eindeutigkeit, die erst nachtraeglich dazugekommen ist. Der Index laesst
+    #: sich erst anlegen, wenn die vorhandenen Doppel weg sind - deshalb hier
+    #: und nicht im Schema.
+    EINDEUTIG: tuple[tuple[str, str, str, str], ...] = (
+        # (Index, Tabelle, Spalten des Index, Gruppierung fuers Entdoppeln)
+        ("ux_termin", "termin",
+         "objekt_id, datum, ifnull(uhrzeit, '')",
+         "objekt_id, datum, ifnull(uhrzeit, '')"),
+        # Je Objekt und Tag genau eine Bewertung - unabhaengig vom Regelstand.
+        # Wird die Konfiguration an einem Tag mehrfach geaendert, gilt der
+        # zuletzt gerechnete Stand; der Verlauf ueber die Tage bleibt.
+        ("ux_bewertung_tag", "bewertung", "objekt_id, datum", "objekt_id, datum"),
+        # Dasselbe Feld aus derselben Datei steht einmal da, nicht bei jedem
+        # erneuten Lesen ein weiteres Mal.
+        ("ux_gutachten_feld", "gutachten_feld",
+         "objekt_id, feld, ifnull(dokument_id, -1)",
+         "objekt_id, feld, ifnull(dokument_id, -1)"),
+    )
+
+    def _aufraeumen(self) -> dict[str, int]:
+        """Raeumt auf, was frueher doppelt oder unhaltbar hineingeschrieben wurde.
+
+        Laeuft bei jedem Start, ist aber nach dem ersten Mal fast umsonst:
+        die eindeutigen Indizes verhindern, dass die Doppel wiederkommen.
+        Was hier entfernt wird, wird gezaehlt und im Diagnosebericht genannt -
+        eine stille Bereinigung waere eine Aenderung ohne Beleg.
+        """
+        bilanz: dict[str, int] = {}
+
+        for index, tabelle, spalten, gruppe in self.EINDEUTIG:
+            vorhanden = self.verbindung.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (index,)
+            ).fetchone()
+            if vorhanden:
+                continue
+            # Von jeder Gruppe bleibt die JUENGSTE Zeile stehen (hoechste id).
+            zeiger = self.verbindung.execute(
+                f"DELETE FROM {tabelle} WHERE id NOT IN"
+                f" (SELECT max(id) FROM {tabelle} GROUP BY {gruppe})"
+            )
+            if zeiger.rowcount > 0:
+                bilanz[f"{tabelle}: Doppel entfernt"] = int(zeiger.rowcount)
+            if tabelle == "termin":
+                # Erst JETZT auf den leeren Text vereinheitlichen. Vorher
+                # scheiterte das an der UNIQUE-Bedingung der alten Tabelle:
+                # solange die Doppel dastehen, waeren zwei Zeilen mit ''
+                # gleich, zwei mit NULL aber nicht.
+                self.verbindung.execute(
+                    "UPDATE termin SET uhrzeit = '' WHERE uhrzeit IS NULL")
+            self.verbindung.execute(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS {index} ON {tabelle}({spalten})"
+            )
+
+        bilanz.update(self._unhaltbare_werte())
+        if bilanz:
+            for was, wie_viele in bilanz.items():
+                log.warning("Datenbank aufgeraeumt - %s: %d", was, wie_viele)
+        return bilanz
+
+    def _unhaltbare_werte(self) -> dict[str, int]:
+        """Setzt Werte ausserhalb der Grenzen auf NULL und vergisst ihre Herkunft.
+
+        Ein Wert ausserhalb der Grenzen ist keine Angabe, sondern eine Luecke -
+        und eine Luecke gehoert auf NULL. Belegter Anlass: ein Verkehrswert 0
+        aus einem frueheren Stand blieb stehen, weil ein spaeterer Lauf einen
+        vorhandenen Wert nie loescht (Grundsatz 4). Daraus wurde ein
+        Hoechstgebot von 0 EUR statt eines offenen Feldes.
+        """
+        bilanz: dict[str, int] = {}
+        for spalte, (unten, oben) in sorted(self.grenzen.items()):
+            betroffen = [
+                int(z["id"]) for z in self.verbindung.execute(
+                    f"SELECT id FROM objekt WHERE {spalte} IS NOT NULL"
+                    f" AND ({spalte} < ? OR {spalte} > ?)", (unten, oben)
+                )
+            ]
+            if not betroffen:
+                continue
+            platz = ",".join("?" * len(betroffen))
+            self.verbindung.execute(
+                f"UPDATE objekt SET {spalte} = NULL WHERE id IN ({platz})", betroffen
+            )
+            # Die Herkunftskarte muss mit - sonst blockiert ein Eintrag ohne
+            # Wert spaeter den echten Wert aus einer schwaecheren Quelle.
+            for objekt_id in betroffen:
+                zeile = self.verbindung.execute(
+                    "SELECT quelle_je_feld FROM objekt WHERE id = ?", (objekt_id,)
+                ).fetchone()
+                karte = json.loads((zeile["quelle_je_feld"] if zeile else "") or "{}")
+                if karte.pop(spalte, None) is not None:
+                    self.verbindung.execute(
+                        "UPDATE objekt SET quelle_je_feld = ? WHERE id = ?",
+                        (json.dumps(karte, ensure_ascii=False), objekt_id),
+                    )
+            bilanz[f"objekt.{spalte}: unhaltbare Werte geleert"] = len(betroffen)
+        return bilanz
 
     def schliessen(self) -> None:
         self.verbindung.close()
@@ -299,13 +444,50 @@ class Ablage:
         vorhanden = self.eine("SELECT id FROM regelstand WHERE datei_hash = ?", stand.datei_hash)
         if vorhanden:
             return int(vorhanden["id"]), False
+
+        # Was hat sich gegenueber dem letzten Stand geaendert? Die Begruendung
+        # traegt der Nutzer ein und vergisst sie regelmaessig; die Aenderung
+        # selbst laesst sich ausrechnen - und genau die braucht man, um zu
+        # verstehen, warum Ablehnungen kippen (Paragraph 12).
+        aenderung = stand.aenderung or self._aenderung_gegenueber(stand)
         with self.schreiben() as verbindung:
             zeiger = verbindung.execute(
-                "INSERT INTO regelstand (datum, datei_hash, aenderung, begruendung, erfasst_am)"
-                " VALUES (?,?,?,?,?)",
-                (stand.datum, stand.datei_hash, stand.aenderung, stand.begruendung, jetzt()),
+                "INSERT INTO regelstand (datum, datei_hash, aenderung, begruendung,"
+                " erfasst_am, werte) VALUES (?,?,?,?,?,?)",
+                (stand.datum, stand.datei_hash, aenderung, stand.begruendung, jetzt(),
+                 json.dumps(stand.werte, ensure_ascii=False, sort_keys=True, default=str)),
             )
         return int(zeiger.lastrowid), True
+
+    #: Hoechstens so viele geaenderte Schluessel werden ausgeschrieben.
+    AENDERUNGEN_MAX = 8
+
+    def _aenderung_gegenueber(self, stand: Any) -> str:
+        """Vergleicht die Einstellungen mit denen des letzten Regelstands."""
+        if not stand.werte:
+            return ""
+        vorher = self.eine(
+            "SELECT werte FROM regelstand ORDER BY id DESC LIMIT 1")
+        if vorher is None:
+            return "Erster erfasster Stand"
+        try:
+            alt = json.loads(vorher["werte"] or "{}")
+        except (json.JSONDecodeError, TypeError):
+            return ""
+        if not alt:
+            return ""
+
+        neu = stand.werte
+        teile: list[str] = []
+        for schluessel in sorted(set(alt) | set(neu)):
+            a, b = alt.get(schluessel, "<fehlte>"), neu.get(schluessel, "<entfernt>")
+            if a != b:
+                teile.append(f"{schluessel}: {a} -> {b}")
+        if not teile:
+            return "Nur Kommentare oder Reihenfolge geaendert"
+        wenn_mehr = (f" und {len(teile) - self.AENDERUNGEN_MAX} weitere"
+                     if len(teile) > self.AENDERUNGEN_MAX else "")
+        return "; ".join(teile[: self.AENDERUNGEN_MAX]) + wenn_mehr
 
     def kippende_ablehnungen(self, neuer_regelstand_id: int) -> list[sqlite3.Row]:
         """Ablehnungen aus frueheren Regelstaenden, die jetzt zu pruefen sind.
@@ -375,8 +557,49 @@ class Ablage:
             )
         return int(vorhanden["id"]), False
 
+    #: Spalten der Bewertung in der Reihenfolge, in der sie geschrieben werden.
+    BEWERTUNGSSPALTEN: tuple[str, ...] = (
+        "status", "hoechstgebot", "hoechstgebot_roh", "bindende_grenze", "gik",
+        "rendite", "b", "b_gerechnet", "sanierungspuffer", "sanierungspuffer_quelle",
+        "mindestgebot_5_10", "grenze_7_10", "sicherheitsleistung", "jahreskaltmiete",
+        "bodenmiete", "vw_obergrenze", "traegt_nicht", "kaskade", "warnungen", "fehlend",
+    )
+
+    def termin_sichern(self, objekt_id: int, datum: str, gericht: str | None = None,
+                       uhrzeit: str = "", art: str = "") -> None:
+        """Legt einen Termin an, falls er noch nicht da ist.
+
+        uhrzeit ist absichtlich der leere Text und nicht None: ueber eine
+        NULL-Spalte greift die UNIQUE-Bedingung in SQLite nicht, und jeder
+        Lauf legte dieselbe Zeile erneut an.
+        """
+        with self.schreiben() as verbindung:
+            verbindung.execute(
+                "INSERT OR IGNORE INTO termin (objekt_id, datum, uhrzeit, gericht, art)"
+                " VALUES (?,?,?,?,?)",
+                (objekt_id, datum, uhrzeit or "", gericht, art),
+            )
+            # Ein spaeter bekannt gewordenes Gericht nachtragen, ohne die
+            # Zeile zu verdoppeln.
+            if gericht:
+                verbindung.execute(
+                    "UPDATE termin SET gericht = ? WHERE objekt_id = ? AND datum = ?"
+                    " AND ifnull(uhrzeit, '') = ? AND (gericht IS NULL OR gericht = '')",
+                    (gericht, objekt_id, datum, uhrzeit or ""),
+                )
+
     def bewertung_sichern(self, objekt_id: int, bewertung: Any, regelstand_id: int) -> int:
-        """Schreibt eine Bewertung samt Kaskade und legt Ablehnungen ab."""
+        """Schreibt eine Bewertung samt Kaskade und legt Ablehnungen ab.
+
+        Je Objekt, Tag und Regelstand bleibt es bei EINER Zeile: ein zweiter
+        Lauf am selben Tag schreibt sie fort, statt eine weitere anzulegen.
+        Der Verlauf ueber Tage und ueber Regelstaende bleibt damit erhalten -
+        die blosse Wiederholung nicht.
+        """
+        fortschreiben = ", ".join(
+            f"{name} = excluded.{name}"
+            for name in ("regelstand_id",) + self.BEWERTUNGSSPALTEN
+        )
         with self.schreiben() as verbindung:
             zeiger = verbindung.execute(
                 "INSERT INTO bewertung (objekt_id, datum, regelstand_id, status, hoechstgebot,"
@@ -384,7 +607,9 @@ class Ablage:
                 " sanierungspuffer, sanierungspuffer_quelle, mindestgebot_5_10, grenze_7_10,"
                 " sicherheitsleistung, jahreskaltmiete, bodenmiete, vw_obergrenze,"
                 " traegt_nicht, kaskade, warnungen, fehlend)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                " ON CONFLICT (objekt_id, datum) DO UPDATE SET "
+                + fortschreiben,
                 (
                     objekt_id, date.today().isoformat(), regelstand_id, bewertung.status.value,
                     bewertung.hoechstgebot, bewertung.hoechstgebot_roh, bewertung.bindende_grenze,
@@ -408,7 +633,12 @@ class Ablage:
                         (objekt_id, befund.regel, befund.begruendung,
                          date.today().isoformat(), regelstand_id),
                     )
-        return int(zeiger.lastrowid)
+        # Beim Fortschreiben zeigt lastrowid nicht auf die geaenderte Zeile.
+        zeile = self.eine(
+            "SELECT id FROM bewertung WHERE objekt_id = ? AND datum = ?",
+            objekt_id, date.today().isoformat(),
+        )
+        return int(zeile["id"]) if zeile else int(zeiger.lastrowid)
 
     # -- Referenzwerte ------------------------------------------------------
 
@@ -523,16 +753,28 @@ class Ablage:
 
     def dokument_sichern(self, *, pfad: str, art: str, objekt_id: int | None = None,
                          quelle: str = "", sha256: str = "") -> int:
+        """Legt ein Dokument an oder schreibt es fort.
+
+        Leere Angaben ueberschreiben nichts: die Art steht oft erst fest,
+        wenn der Text gelesen ist, und dann sollen Quelle und Pruefsumme
+        aus dem Abruf erhalten bleiben.
+        """
         with self.schreiben() as verbindung:
             zeiger = verbindung.execute(
                 "INSERT INTO dokument (objekt_id, art, pfad, quelle, erfasst_am, sha256)"
                 " VALUES (?,?,?,?,?,?)"
                 " ON CONFLICT(pfad) DO UPDATE SET"
-                "   art = excluded.art, quelle = excluded.quelle,"
-                "   erfasst_am = excluded.erfasst_am, sha256 = excluded.sha256",
+                "   art = excluded.art,"
+                "   objekt_id = coalesce(excluded.objekt_id, dokument.objekt_id),"
+                "   quelle = CASE WHEN excluded.quelle = '' THEN dokument.quelle"
+                "                 ELSE excluded.quelle END,"
+                "   erfasst_am = excluded.erfasst_am,"
+                "   sha256 = CASE WHEN excluded.sha256 = '' THEN dokument.sha256"
+                "                 ELSE excluded.sha256 END",
                 (objekt_id, art, pfad, quelle, jetzt(), sha256),
             )
-        return int(zeiger.lastrowid)
+        zeile = self.eine("SELECT id FROM dokument WHERE pfad = ?", pfad)
+        return int(zeile["id"]) if zeile else int(zeiger.lastrowid)
 
     # -- Objektmerkmale, die der Nutzer von Hand setzt -----------------------
 

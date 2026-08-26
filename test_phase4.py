@@ -461,8 +461,12 @@ class TestWebFormulare(_Grundlage):
                                  self.objekt_id)
         self.assertEqual(zeile["hausgeld"], 178.50)
         self.assertTrue(zeile["abgeschlossen"])
+        # Neu gerechnet wird, aber nicht neu angelegt: je Objekt und Tag
+        # bleibt es bei einer Zeile, die fortgeschrieben wird.
         self.assertEqual(self.ablage.wert(
-            "SELECT count(*) FROM bewertung WHERE objekt_id = ?", self.objekt_id), 2)
+            "SELECT count(*) FROM bewertung WHERE objekt_id = ?", self.objekt_id), 1)
+        self.assertIsNotNone(self.ablage.wert(
+            "SELECT b_gerechnet FROM bewertung WHERE objekt_id = ?", self.objekt_id))
 
     def test_umleitung_beachtet_den_ingress_praefix(self) -> None:
         praefix = "/api/hassio_ingress/abc123"

@@ -445,6 +445,12 @@ FELD_ALIASE: dict[str, tuple[str, ...]] = {
     # Falle 4: aufgehobene Termine. Die Quelle fuehrt dafuer zwei
     # Wahrheitswerte - deutlich verlaesslicher als das Raten aus Text.
     "aufgehoben": ("aufgehoben", "abgesagt", "cancelled", "canceled"),
+    # Die Trefferliste fuehrt einen eigenen Wahrheitswert zur Besichtigung.
+    # Er landet BEWUSST NICHT auf 'innenbesichtigung': was die Quelle damit
+    # genau meint, ist nicht belegt, und der Faktor 2,0 auf den
+    # Sanierungspuffer haengt daran. Er wird angezeigt, nicht gerechnet.
+    "besichtigung_quelle": ("besichtigung_moeglich", "besichtigung",
+                            "besichtigung_möglich", "viewingPossible"),
     # Aus key und bundeslandkey laesst sich die Detailadresse bauen.
     "kennung": ("key", "slug"),
     "landkennung": ("bundeslandkey", "bundesland", "landkey"),
@@ -534,7 +540,7 @@ def _aus_eintrag(knoten: dict[str, Any], land: str) -> dict[str, Any]:
     # schlaegt dabei immer den aus der Anschrift gelesenen.
     anschrift = zerlege_anschrift(_text(_hole(knoten, "strasse")))
 
-    return {
+    ergebnis: dict[str, Any] = {
         "aktenzeichen": az or (str(az_roh) if az_roh else ""),
         "land": land,
         "ort": _text(_hole(knoten, "ort")) or anschrift["ort"],
@@ -549,6 +555,7 @@ def _aus_eintrag(knoten: dict[str, Any], land: str) -> dict[str, Any]:
         "flaeche": zu_zahl(str(_hole(knoten, "flaeche"))) if _hole(knoten, "flaeche") is not None else None,
         # Falle 4: die Quelle fuehrt zwei Wahrheitswerte. Einer davon reicht.
         "aufgehoben": _aufgehoben(knoten),
+        "besichtigung_quelle": _wahrheitswert(_hole(knoten, "besichtigung_quelle")),
         "pdf_links": _sammle_pdf(knoten),
         "quelle": "json",
         "roh": volltext[:2000],
@@ -557,6 +564,63 @@ def _aus_eintrag(knoten: dict[str, Any], land: str) -> dict[str, Any]:
         # bleibt - ob die Seite es nicht liefert oder ob der Aliasname fehlt.
         "roh_schluessel": sorted(str(name) for name in knoten),
     }
+    # Was die Quelle fuehrt, aber nicht durchkam. Ohne diese Rohwerte laesst
+    # sich aus der Ferne nicht sagen, WARUM ein Feld leer bleibt: liefert die
+    # Quelle nichts, liefert sie etwas Unbrauchbares (0, "auf Anfrage"), oder
+    # kennt der Parser den Aliasnamen nicht.
+    ergebnis["roh_ungenutzt"] = _ungenutzt(knoten, ergebnis)
+    return ergebnis
+
+
+#: Felder, deren Ausbleiben in der Diagnose erklaert werden soll.
+ERKLAERBAR: tuple[str, ...] = ("verkehrswert", "ort", "plz", "gericht", "objektart",
+                               "termin")
+
+
+def _wahrheitswert(roh: Any) -> bool | None:
+    """Deutet einen Wahrheitswert der Quelle. Nicht deutbar -> None."""
+    if roh is None:
+        return None
+    if isinstance(roh, bool):
+        return roh
+    text = str(roh).strip().lower()
+    if text in ("true", "ja", "1", "yes"):
+        return True
+    if text in ("false", "nein", "0", "no"):
+        return False
+    return None
+
+
+#: Feld -> weitere Felder, aus deren Rohwert es gewonnen wird.
+#: Ort und PLZ fuehrt die Trefferliste nicht als eigene Schluessel; sie
+#: stecken in der Anschrift. Ohne diesen Verweis meldet die Diagnose
+#: "kein Schluessel dafuer", obwohl die Angabe da war und nur nicht
+#: zerlegt werden konnte - zwei ganz verschiedene Befunde.
+ABGELEITET_AUS: dict[str, tuple[str, ...]] = {
+    "ort": ("strasse",),
+    "plz": ("strasse",),
+}
+
+
+def _ungenutzt(knoten: dict[str, Any], eintrag: dict[str, Any]) -> dict[str, str]:
+    """Rohwerte der Schluessel, die da waren, aber zu keinem Feld fuehrten."""
+    offen: dict[str, str] = {}
+    klein = {str(name).lower(): wert for name, wert in knoten.items()}
+    for feld in ERKLAERBAR:
+        if eintrag.get(feld) not in (None, "", []):
+            continue
+        quellen = (feld,) + ABGELEITET_AUS.get(feld, ())
+        for quelle in quellen:
+            gefunden = False
+            for alias in FELD_ALIASE.get(quelle, ()):
+                if alias.lower() in klein and klein[alias.lower()] not in (None, "", [], {}):
+                    roh = klein[alias.lower()]
+                    offen[feld] = f"{alias}={str(roh)[:60]}"
+                    gefunden = True
+                    break
+            if gefunden:
+                break
+    return offen
 
 
 #: Die Trefferliste fuehrt die vollstaendige Anschrift in EINEM Feld:

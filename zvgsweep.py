@@ -40,7 +40,7 @@ import gemeinden
 import konfig
 import parse
 import regeln
-from db import Ablage, jetzt
+from db import Ablage, jetzt, spaltengrenzen
 from git_ablage import GitAblage
 from ha_client import HomeAssistant
 from konfig import Konfig
@@ -69,6 +69,12 @@ class Ergebnis:
     # leer bleibt.
     roh_schluessel: Counter = field(default_factory=Counter)
     felder_belegt: Counter = field(default_factory=Counter)
+    #: Feld -> wie oft es ausblieb, obwohl die Quelle einen Schluessel dafuer fuehrt.
+    roh_ungenutzt: Counter = field(default_factory=Counter)
+    #: Feld -> Beispiele fuer den Rohwert, der nicht durchkam.
+    roh_beispiele: dict[str, list[str]] = field(default_factory=dict)
+    #: Warum ein Eintrag der Trefferliste gar kein Objekt wurde.
+    verworfen: Counter = field(default_factory=Counter)
     detailseiten: int = 0
     pdf_gelesen: int = 0
     felder_aus_gutachten: int = 0
@@ -350,6 +356,11 @@ class Sweep:
                                           "termin", "gericht", "url", "pdf_links")
                         if eintrag.get(feld) not in (None, "", [])
                     )
+                    for feld, roh in (eintrag.get("roh_ungenutzt") or {}).items():
+                        ergebnis.roh_ungenutzt[feld] += 1
+                        beispiele = ergebnis.roh_beispiele.setdefault(feld, [])
+                        if roh not in beispiele and len(beispiele) < 3:
+                            beispiele.append(roh)
                     self._verarbeite(eintrag, regelstand_id, ergebnis)
 
             # Anreicherung: Detailseiten und Gutachten fuer das, was noch im
@@ -373,6 +384,9 @@ class Sweep:
                 roh_felder=json.dumps({
                     "schluessel": dict(ergebnis.roh_schluessel.most_common(60)),
                     "belegt": dict(ergebnis.felder_belegt),
+                    "ungenutzt": dict(ergebnis.roh_ungenutzt),
+                    "beispiele": ergebnis.roh_beispiele,
+                    "verworfen": dict(ergebnis.verworfen),
                     "gesichtet": ergebnis.gesichtet,
                 }, ensure_ascii=False),
             )
@@ -400,6 +414,11 @@ class Sweep:
     def _verarbeite(self, eintrag: dict[str, Any], regelstand_id: int, ergebnis: Ergebnis) -> None:
         objekt, quellen = self.zu_objekt(eintrag)
         if not objekt.aktenzeichen:
+            # Ohne Aktenzeichen gibt es keinen Schluessel, unter dem das Objekt
+            # wiederzufinden waere. Der Eintrag faellt weg - aber nicht still:
+            # die Zahl gehoert in den Bericht, sonst erklaert niemand die
+            # Luecke zwischen 'gesichtet' und der Zahl der Objekte.
+            ergebnis.verworfen["ohne Aktenzeichen"] += 1
             return
 
         felder = {
@@ -409,7 +428,10 @@ class Sweep:
             "flaeche": objekt.flaeche, "aufgehoben": objekt.aufgehoben,
             "einwohner": objekt.einwohner, "zustandstext": objekt.zustandstext,
             "pdf_links": eintrag.get("pdf_links") or [],
+            "besichtigung_quelle": eintrag.get("besichtigung_quelle"),
         }
+        if eintrag.get("besichtigung_quelle") is not None:
+            quellen["besichtigung_quelle"] = Herkunft.TREFFERLISTE.value
         objekt_id, war_neu = self.ablage.objekt_sichern(felder, quellen)
         if war_neu:
             ergebnis.neu += 1
@@ -441,11 +463,7 @@ class Sweep:
         # undeutbaren Termin liesse sich ohnehin keine Frist ableiten.
         termintag = aufgaben_modul.als_datum(eintrag.get("termin"))
         if termintag is not None:
-            with self.ablage.schreiben() as verbindung:
-                verbindung.execute(
-                    "INSERT OR IGNORE INTO termin (objekt_id, datum, gericht) VALUES (?,?,?)",
-                    (objekt_id, termintag.isoformat(), objekt.gericht),
-                )
+            self.ablage.termin_sichern(objekt_id, termintag.isoformat(), objekt.gericht)
         elif eintrag.get("termin"):
             log.warning(
                 "Termin von %s ist nicht als Datum deutbar: %r - keine Frist ableitbar",
@@ -605,7 +623,8 @@ def main(argumente: list[str] | None = None) -> int:
     diagnose.ring_einhaengen()
 
     k = konfig.lade(werte.konfig)
-    ablage = Ablage(werte.datenbank or str(k("ablage.datenbank")))
+    ablage = Ablage(werte.datenbank or str(k("ablage.datenbank")),
+                    grenzen=spaltengrenzen(k))
     sweep = Sweep(k, ablage)
     try:
         ergebnis = sweep.lauf(werte.land)

@@ -229,6 +229,9 @@ def erzeuge(k: Konfig, ablage: Ablage, objekt_id: int, modell: Any = None) -> st
         ("sanierungsjahr", "Letzte Sanierung", str),
         ("denkmal", "Denkmalschutz", _ja_nein),
         ("innenbesichtigung", "Innenbesichtigung erfolgt", _ja_nein),
+        # Getrennt gefuehrt: das ist die Angabe der Trefferliste, nicht die
+        # Tatsache. Sie geht in KEINE Rechnung ein.
+        ("besichtigung_quelle", "Besichtigung laut Trefferliste", _ja_nein),
         ("vermietet", "Vermietet", _ja_nein),
         ("energieklasse", "Energieeffizienzklasse", str),
         ("ist_miete", "Ist-Miete (Jahr, kalt)", lambda v: _euro(v)),
@@ -659,10 +662,18 @@ def _felder_fuer_das_modell(z: Any, quellen: dict[str, str],
     return felder
 
 
+def _wohnungseigentum(z: Any) -> bool | None:
+    """Dieselbe Herleitung wie in der Rangliste - sonst stuenden hier andere
+    Zahlen als dort. Aus dem Feld, sonst aus der Objektart."""
+    from regeln import wohnungseigentum_aus
+
+    return wohnungseigentum_aus(z["wohnungseigentum"], z["objektart"])
+
+
 def _hausgeldvorrecht(k: Konfig, z: Any) -> float | None:
     if z["verkehrswert"] is None:
         return None
-    if z["wohnungseigentum"]:
+    if _wohnungseigentum(z):
         return float(k("gik.hausgeldvorrecht_anteil")) * float(z["verkehrswert"])
     return 0.0
 
@@ -693,7 +704,7 @@ def _staffel(k: Konfig, z: Any) -> str:
         return "_Ohne Verkehrswert nicht berechenbar._"
 
     puffer = float(z["sanierungspuffer"] or 0)
-    we = bool(z["wohnungseigentum"])
+    we = bool(_wohnungseigentum(z))
     b = float(z["b"] or k("bewirtschaftung.pauschale"))
     flaeche = z["flaeche"]
 

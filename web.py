@@ -463,6 +463,7 @@ setzt ihn auf offen zurück.</p></details>"""
             ("sanierungsjahr", "Sanierung", lambda v: e(v)),
             ("denkmal", "Denkmalschutz", _ja_nein),
             ("innenbesichtigung", "Innenbesichtigung", _ja_nein),
+            ("besichtigung_quelle", "Besichtigung laut Trefferliste", _ja_nein),
             ("vermietet", "Vermietet", _ja_nein),
             ("energieklasse", "Energieeffizienzklasse", lambda v: e(v)),
             ("ist_miete", "Ist-Miete (Jahr)", lambda v: euro(v)),
@@ -568,7 +569,15 @@ setzt ihn auf offen zurück.</p></details>"""
         erledigt = self.ablage.alle(
             "SELECT a.*, o.aktenzeichen, o.ort FROM aufgabe a"
             "  LEFT JOIN objekt o ON o.id = a.objekt_id"
-            " WHERE a.status <> 'offen' ORDER BY a.erledigt_am DESC LIMIT 60"
+            " WHERE a.status = 'erledigt' ORDER BY a.erledigt_am DESC LIMIT 60"
+        )
+        # Verfallen: der Termin ist vorbei oder aufgehoben. Getrennt gefuehrt,
+        # damit die offene Liste nicht mit Fristen zuwaechst, die niemand mehr
+        # einhalten kann - und trotzdem nachlesbar bleibt.
+        verfallen = self.ablage.alle(
+            "SELECT a.*, o.aktenzeichen, o.ort FROM aufgabe a"
+            "  LEFT JOIN objekt o ON o.id = a.objekt_id"
+            " WHERE a.status = 'verfallen' ORDER BY a.faellig DESC LIMIT 60"
         )
         heute = date.today().isoformat()
 
@@ -598,8 +607,21 @@ setzt ihn auf offen zurück.</p></details>"""
 <thead><tr><th class="zahl">Fällig</th><th>Aufgabe</th><th class="zahl">Erledigt</th><th></th></tr></thead>
 <tbody>{rumpf}</tbody></table></div></details>"""
 
+        vorbei = ""
+        if verfallen:
+            rumpf = "".join(self._aufgaben_zeile(seite, a, heute, offen=False)
+                            for a in verfallen)
+            gesamt = self.ablage.wert(
+                "SELECT count(*) FROM aufgabe WHERE status = 'verfallen'") or 0
+            vorbei = f"""<details><summary>Verfallen ({gesamt})</summary>
+<p style="font-size:13px;color:var(--tinte-leise);margin:8px 0">Der Termin ist vorbei
+oder wurde aufgehoben. Wird ein neuer Termin angesetzt, lebt die Aufgabe wieder auf.</p>
+<div class="tabellenrahmen"><table>
+<thead><tr><th class="zahl">Fällig</th><th>Aufgabe</th><th class="zahl">Verfallen</th><th></th></tr></thead>
+<tbody>{rumpf}</tbody></table></div></details>"""
+
         return seite.rahmen(
-            "Aufgaben", f'<div class="karte">{knopf}</div>' + liste + alt,
+            "Aufgaben", f'<div class="karte">{knopf}</div>' + liste + alt + vorbei,
             unterzeile="Nach Fälligkeit. Keine Erinnerungsketten, kein Countdown – "
                        "eine Aufgabe hat eine Frist und einen Status, sonst nichts.",
         )

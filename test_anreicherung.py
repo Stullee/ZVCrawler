@@ -205,10 +205,16 @@ class TestGutachtenkette(_Grundlage):
 
     def test_pdf_wird_abgelegt_und_vermerkt(self) -> None:
         self._anreichern()
-        zeile = self.ablage.eine("SELECT * FROM dokument WHERE art = 'gutachten'")
+        zeile = self.ablage.eine("SELECT * FROM dokument")
         self.assertIsNotNone(zeile)
         self.assertTrue(Path(zeile["pfad"]).exists())
         self.assertEqual(len(zeile["sha256"]), 64)
+        # Die Datei haengt am Objekt - sonst laesst sich spaeter nicht sagen,
+        # zu welchem Verfahren sie gehoert.
+        self.assertEqual(zeile["objekt_id"], self.objekt_id)
+        # Und sie traegt ihre erkannte Art, nicht pauschal "gutachten".
+        self.assertIn(zeile["art"], ("verkehrswertgutachten", "terminsbestimmung",
+                                     "expose", "unbekannt"))
 
     def test_zweiter_lauf_laedt_das_pdf_nicht_erneut(self) -> None:
         self._anreichern()
