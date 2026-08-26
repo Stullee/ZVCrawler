@@ -242,7 +242,7 @@ class Sweep:
                 log.warning("%s Seite %d nicht abrufbar: %s", land, seite, fehler)
                 break
 
-            eintraege = parse.parse_liste(html, land)
+            eintraege = parse.parse_liste(html, land, self._vw_grenzen())
             if not eintraege:
                 break
 
@@ -260,6 +260,17 @@ class Sweep:
                 break
 
         return gefunden
+
+    def _vw_grenzen(self) -> tuple[float, float] | None:
+        """Plausibilitaetsgrenzen fuer den Verkehrswert aus config.toml.
+
+        Grundsatz 3: kein Schwellenwert im Code. Fehlt der Eintrag, faellt
+        der Parser auf seinen eigenen Rueckfall zurueck.
+        """
+        werte = self.k("gutachten.grenzen.verkehrswert", None)
+        if werte and len(werte) == 2:
+            return float(werte[0]), float(werte[1])
+        return None
 
     def _volle_adresse(self, pfad: str | None) -> str | None:
         """Macht aus einem Pfad eine vollstaendige Adresse.

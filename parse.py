@@ -459,6 +459,11 @@ FELD_ALIASE: dict[str, tuple[str, ...]] = {
 #: Ein Verkehrswert ausserhalb dieser Grenzen gilt als NICHT angegeben.
 #: Belegt: es kamen Objekte mit Verkehrswert 0 an, und daraus wurde ein
 #: Hoechstgebot von 0 EUR statt eines offenen Feldes.
+#:
+#: Grundsatz 3: der massgebliche Wert steht in config.toml unter
+#: [gutachten.grenzen] verkehrswert und wird von zvgsweep durchgereicht.
+#: Diese Zahlen hier sind nur der Rueckfall fuer Aufrufer ohne Konfiguration
+#: (Tests, pruefe_seite.py) - sie werden ueberschrieben, nicht befolgt.
 VERKEHRSWERT_GRENZEN = (500.0, 5_000_000.0)
 
 
@@ -499,14 +504,15 @@ def _ist_objekt(eintrag: dict[str, Any]) -> bool:
     return hat_az and weitere >= 1
 
 
-def _aus_json(daten: Any, land: str) -> list[dict[str, Any]]:
+def _aus_json(daten: Any, land: str,
+              grenzen: tuple[float, float] | None = None) -> list[dict[str, Any]]:
     """Sammelt Objekte aus einem JSON-Baum, ohne Dubletten."""
     gefunden: list[dict[str, Any]] = []
     gesehen: set[str] = set()
     for knoten in _durchlaufe(daten):
         if not _ist_objekt(knoten):
             continue
-        eintrag = _aus_eintrag(knoten, land)
+        eintrag = _aus_eintrag(knoten, land, grenzen)
         schluessel = eintrag.get("aktenzeichen") or ""
         kennung = f"{schluessel}|{eintrag.get('ort') or ''}|{eintrag.get('url') or ''}"
         if schluessel and kennung not in gesehen:
@@ -515,7 +521,8 @@ def _aus_json(daten: Any, land: str) -> list[dict[str, Any]]:
     return gefunden
 
 
-def _aus_eintrag(knoten: dict[str, Any], land: str) -> dict[str, Any]:
+def _aus_eintrag(knoten: dict[str, Any], land: str,
+                 grenzen: tuple[float, float] | None = None) -> dict[str, Any]:
     """Formt einen JSON-Knoten in das Objektschema um."""
     az_roh = _hole(knoten, "aktenzeichen")
     vw = _hole(knoten, "verkehrswert")
@@ -525,9 +532,8 @@ def _aus_eintrag(knoten: dict[str, Any], land: str) -> dict[str, Any]:
     if verkehrswert is None:
         verkehrswert = preis_aus_az
     # Ein Verkehrswert von 0 ist keine Angabe, sondern eine Luecke.
-    if verkehrswert is not None and not (
-        VERKEHRSWERT_GRENZEN[0] <= verkehrswert <= VERKEHRSWERT_GRENZEN[1]
-    ):
+    unten, oben = grenzen or VERKEHRSWERT_GRENZEN
+    if verkehrswert is not None and not (unten <= verkehrswert <= oben):
         verkehrswert = None
 
     titel = _hole(knoten, "titel")
@@ -871,23 +877,28 @@ def _ort_aus_url(url: str | None) -> str | None:
     return None
 
 
-def parse_liste(html: str, land: str) -> list[dict[str, Any]]:
+def parse_liste(html: str, land: str,
+                grenzen: tuple[float, float] | None = None) -> list[dict[str, Any]]:
     """Objekte einer Trefferlistenseite.
 
     Reihenfolge: __NEXT_DATA__, dann die __next_f-Bruchstuecke, dann HTML.
     Die erste Ebene, die etwas liefert, gewinnt.
+
+    grenzen sind die Plausibilitaetsgrenzen fuer den Verkehrswert. Sie
+    kommen aus config.toml (Grundsatz 3); ohne Uebergabe gilt der
+    Rueckfall VERKEHRSWERT_GRENZEN.
     """
     if not html:
         return []
 
     daten = next_data(html)
     if daten is not None:
-        gefunden = _aus_json(daten, land)
+        gefunden = _aus_json(daten, land, grenzen)
         if gefunden:
             return gefunden
 
     for stueck in next_flight(html):
-        gefunden = _aus_json(stueck, land)
+        gefunden = _aus_json(stueck, land, grenzen)
         if gefunden:
             return gefunden
 

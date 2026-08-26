@@ -98,6 +98,16 @@ class TestTrefferliste(unittest.TestCase):
 
     def test_leere_seite_ergibt_leere_liste(self) -> None:
         self.assertEqual(parse.parse_liste("", "sachsen"), [])
+
+    def test_die_verkehrswertgrenzen_kommen_von_aussen(self) -> None:
+        """Grundsatz 3: der massgebliche Wert steht in config.toml. Der
+        Parser befolgt, was ihm uebergeben wird."""
+        knoten = {"aktenzeichen": "3 K 25/24", "verkehrswert_zahl": 300,
+                  "ort": "Plauen"}
+        self.assertIsNone(parse._aus_eintrag(knoten, "sachsen")["verkehrswert"])
+        self.assertEqual(
+            parse._aus_eintrag(knoten, "sachsen", (100.0, 5_000_000.0))["verkehrswert"],
+            300.0)
         self.assertEqual(parse.parse_liste("<html><body>nichts</body></html>", "sachsen"), [])
 
     def test_json_schlaegt_html(self) -> None:

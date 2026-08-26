@@ -183,6 +183,22 @@ class TestUnhaltbareWerte(unittest.TestCase):
         self.assertEqual(
             wieder.wert("SELECT verkehrswert FROM objekt WHERE id = ?", objekt_id), 17000.0)
 
+    def test_handeintrag_bleibt_stehen(self) -> None:
+        """Die Grenzen fangen ein zu weites Suchmuster ab. Gegen einen
+        Menschen, der die Akte in der Hand hatte, haben sie nichts zu sagen."""
+        ablage = _ablage(self.pfad)
+        objekt_id, _ = ablage.objekt_sichern(
+            {"aktenzeichen": "3 K 25/24", "land": "sachsen"}, {})
+        # 15 EUR Hausgeld liegt unter der unteren Grenze von 20 - von Hand
+        # eingetragen ist es trotzdem eine Tatsache.
+        ablage.objekt_merkmal(objekt_id, "hausgeld", 15.0, herkunft="handeintrag")
+        ablage.schliessen()
+
+        wieder = _ablage(self.pfad, grenzen=self.grenzen)
+        self.addCleanup(wieder.schliessen)
+        self.assertEqual(
+            wieder.wert("SELECT hausgeld FROM objekt WHERE id = ?", objekt_id), 15.0)
+
     def test_ohne_uebergebene_grenzen_wird_nichts_geleert(self) -> None:
         """Grundsatz 3: die Ablage erfindet keine Schwellenwerte."""
         ablage = _ablage(self.pfad)

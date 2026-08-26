@@ -380,6 +380,17 @@ class Ablage:
                 log.warning("Datenbank aufgeraeumt - %s: %d", was, wie_viele)
         return bilanz
 
+    #: Herkuenfte, gegen die keine Plausibilitaetsgrenze angewandt wird.
+    VON_HAND = ("handeintrag", "telefonauskunft", "amtlich")
+
+    @staticmethod
+    def _von_hand(quelle_je_feld: Any, spalte: str) -> bool:
+        try:
+            karte = json.loads(quelle_je_feld or "{}")
+        except (json.JSONDecodeError, TypeError):
+            return False
+        return str(karte.get(spalte, "")) in Ablage.VON_HAND
+
     def _unhaltbare_werte(self) -> dict[str, int]:
         """Setzt Werte ausserhalb der Grenzen auf NULL und vergisst ihre Herkunft.
 
@@ -393,9 +404,14 @@ class Ablage:
         for spalte, (unten, oben) in sorted(self.grenzen.items()):
             betroffen = [
                 int(z["id"]) for z in self.verbindung.execute(
-                    f"SELECT id FROM objekt WHERE {spalte} IS NOT NULL"
+                    f"SELECT id, quelle_je_feld FROM objekt WHERE {spalte} IS NOT NULL"
                     f" AND ({spalte} < ? OR {spalte} > ?)", (unten, oben)
                 )
+                # Was der Nutzer selbst eingetragen hat, bleibt stehen. Die
+                # Grenzen sind fuer die Feldextraktion gedacht: sie fangen
+                # ein zu weites Suchmuster ab. Gegen einen Menschen, der die
+                # Akte in der Hand hatte, haben sie nichts zu sagen.
+                if not self._von_hand(z["quelle_je_feld"], spalte)
             ]
             if not betroffen:
                 continue
