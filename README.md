@@ -188,6 +188,29 @@ alles andere reine Netzlast. Grenzen in `config.toml` unter
 `[sweep.detail]` und `[gutachten.abruf]`; `robots.txt` und der Abstand von
 1,5 Sekunden gelten auch hier.
 
+### Was in den Dateien wirklich steht
+
+Jede geholte Datei wird eingeordnet, bevor ein Wert aus ihr übernommen wird:
+
+| Art | Woran erkannt | Herkunft der Felder |
+|---|---|---|
+| Verkehrswertgutachten | „Wertermittlungsstichtag", „Ertragswertverfahren", § 194 BauGB | `gutachten` |
+| Terminsbestimmung | „Im Wege der Zwangsvollstreckung soll", „Aufforderung zur Anmeldung" | `expose` |
+| Exposé | „Exposé", „Objektbeschreibung" | `expose` |
+| unbekannt | kein Kennzeichen — meist ein Bild-PDF ohne Textebene | `expose` |
+
+Das ist keine Förmelei. Die frei angehängten Dateien sind **fast nie das
+Verkehrswertgutachten** — das liegt beim Amtsgericht aus. Ohne diese
+Unterscheidung behauptete jeder gelesene Wert die stärkste Herkunft, auch
+wenn er aus einer Bekanntmachung stammte, und eine dünne Ausbeute läse sich
+wie ein Versagen des Lesers statt wie das, was sie ist.
+
+Gegen die fünf vorliegenden Dateien geprüft: Hameln und Plauen sind
+Vollgutachten (5 und 10 Felder), Altenburg und Chemnitz kurze Exposés (4 und
+8 Felder), Greiz ein reines Bild — **null Felder**, weil ohne Textebene kein
+Suchmuster greifen kann. Der Diagnosebericht zählt beides getrennt: Dateien
+je Art, und Dateien ohne Textebene.
+
 ## Diagnose
 
 Wenn etwas nicht stimmt, erzeugt die Anwendung einen Bericht, den man
@@ -201,6 +224,23 @@ python3 diagnose.py --datei bericht.md
 ```
 
 In der Oberfläche liegt derselbe Bericht unter **Läufe → Diagnosebericht**.
+
+Er trennt dabei Befunde, die sich leicht verwechseln lassen:
+
+- **„kam nie an"** zerfällt in drei Fälle — die Trefferliste führt das Feld
+  gar nicht (Fläche, Dateiverweise), sie führt keinen Schlüssel, den der
+  Parser liest, oder der Schlüssel war da und sein Rohwert kam nicht durch.
+  Im letzten Fall steht der Rohwert dabei: `verkehrswert_zahl=0` erklärt in
+  einer Zeile, warum ein Bundesland ohne Verkehrswerte dasteht.
+- **Schlüssel, die niemand liest** — steht dort ein brauchbarer Name, fehlt
+  er in `FELD_ALIASE` in `parse.py`. Das ist ein Fehler des Parsers, nicht
+  der Quelle.
+- **„offen" gegen „kein Gebot"** — im ersten Fall wurde nicht gerechnet
+  (kein Verkehrswert), im zweiten wurde gerechnet und das Ergebnis ist ein
+  Nein.
+- **gefunden gegen verworfen** — ein verworfenes Feld stand da, aber sein
+  wörtliches Zitat war im Text nicht auffindbar oder der Wert lag außerhalb
+  von `[gutachten.grenzen]`.
 
 Er schüttet nicht nur Zahlen aus, sondern **prüft**: ist `pdftotext` da, ist
 eine echte Kontaktadresse gesetzt, ist die Datenbank beschreibbar, welche
@@ -230,7 +270,7 @@ bisherige wird als `<name>.vorher-<datum>` danebengelegt, nicht weggeworfen.
 python3 -m unittest -v
 ```
 
-282 Tests, nur Standardbibliothek. Darunter alle sieben von Hand
+317 Tests, nur Standardbibliothek. Darunter alle sieben von Hand
 nachgerechneten Fälle des Regelwerks (Altenburg, Chemnitz, Plauen, Görlitz,
 Greiz, Oschersleben, VW-Obergrenzen), die Trennung von Aktenzeichen und
 angeklebtem Preis, und die vier Exposés — **einschließlich der Fälle, in

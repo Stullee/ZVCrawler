@@ -116,6 +116,24 @@ Vermerk, ob sie gesetzt sind. Die Kontaktadresse erscheint verkürzt.
 Aktenzeichen und Orte sind öffentliche Gerichtsdaten; die Objektstichprobe
 zeigt sie trotzdem nur, wenn du sie ausdrücklich anforderst.
 
+### Beim ersten Start nach diesem Update
+
+Frühere Fassungen legten bei **jedem** Lauf eine neue Terminzeile und eine
+neue Bewertung je Objekt an — in SQLite gelten zwei `NULL` als verschieden,
+deshalb griff die Eindeutigkeitsbedingung über die Uhrzeitspalte nie. Aus
+791 Objekten wurden so an einem Tag 5.588 Termine und 5.594 Bewertungen.
+
+Beim ersten Start räumt das Add-on das **einmalig** auf: doppelte Zeilen
+werden entfernt (die jüngste bleibt), Werte außerhalb der Grenzen aus
+`[gutachten.grenzen]` auf leer gesetzt, und Aufgaben zu vergangenen oder
+aufgehobenen Terminen auf *verfallen*. Wie viele Zeilen das betraf, steht in
+der Selbstprüfung des Diagnoseberichts unter **Beim Start aufgeräumt** — eine
+stille Bereinigung wäre eine Änderung ohne Beleg.
+
+Was du selbst eingetragen hast, bleibt unangetastet. Verfallene Aufgaben
+werden nicht gelöscht, sondern nur beiseitegestellt; wird ein neuer Termin
+angesetzt, leben sie wieder auf.
+
 Daneben liegt **Mitgelieferte Vorlagen einspielen**. Dateien unter
 `/config/zvg/` werden von einem Update absichtlich nie überschrieben — sonst
 gingen deine Änderungen verloren. Wer früh installiert hat, behält deshalb
@@ -133,6 +151,7 @@ gesichert.
 | `/config/zvg/.git` | Selbsttätige Commits nach jedem Lauf und jeder Regeländerung. |
 | `/data/zvg.sqlite3` | Objekte, Bewertungen, Aufgaben, Läufe. |
 | `/share/zvg/` | Berichte und Dossiers. |
+| `/share/zvg/gutachten/` | Heruntergeladene PDFs, nach Aktenzeichen benannt. |
 
 ## Ohne Home Assistant
 
