@@ -223,7 +223,14 @@ class Anreicherung:
 
     def _pdf_holen(self, url: str, ordner: Path, aktenzeichen: str,
                    ergebnis: Ergebnis, objekt_id: int | None = None) -> Path | None:
-        name = re.sub(r"[^A-Za-z0-9._-]+", "-", f"{aktenzeichen}-{Path(url).name}")[:120]
+        # Die Adresse geht als Kurzpruefsumme in den Dateinamen ein. Zwei
+        # Dateien eines Objekts koennen denselben Basisnamen tragen
+        # ("expose.pdf"); ohne die Pruefsumme haette die zweite die erste
+        # ueberschrieben - oder waere als schon vorhanden uebersprungen und
+        # die erste ein zweites Mal ausgewertet worden.
+        kurz = hashlib.sha256(url.encode("utf-8")).hexdigest()[:8]
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-",
+                      f"{aktenzeichen}-{kurz}-{Path(url).name}")[:120]
         if not name.lower().endswith(".pdf"):
             name += ".pdf"
         ziel = ordner / name

@@ -80,6 +80,12 @@ class Ergebnis:
     detailseiten: int = 0
     pdf_gelesen: int = 0
     felder_aus_gutachten: int = 0
+    #: Felder, die der Leser gefunden, aber wieder verworfen hat - meist,
+    #: weil das Zitat im Text nicht auffindbar war. Das ist ein ganz anderer
+    #: Befund als "nichts gefunden" und gehoert in den Bericht.
+    felder_verworfen: int = 0
+    #: Dokumentart -> Anzahl in diesem Lauf.
+    dokumentarten: dict = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -390,6 +396,13 @@ class Sweep:
                     "beispiele": ergebnis.roh_beispiele,
                     "verworfen": dict(ergebnis.verworfen),
                     "gesichtet": ergebnis.gesichtet,
+                    "anreicherung": {
+                        "detailseiten": ergebnis.detailseiten,
+                        "pdf_gelesen": ergebnis.pdf_gelesen,
+                        "felder": ergebnis.felder_aus_gutachten,
+                        "felder_verworfen": ergebnis.felder_verworfen,
+                        "arten": ergebnis.dokumentarten,
+                    },
                 }, ensure_ascii=False),
             )
             self.melde(ergebnis, fehlerhaft=False)
@@ -516,6 +529,8 @@ class Sweep:
         ergebnis.detailseiten = angereichert.detailseiten
         ergebnis.pdf_gelesen = angereichert.pdf_gelesen
         ergebnis.felder_aus_gutachten = angereichert.felder_uebernommen
+        ergebnis.felder_verworfen = angereichert.felder_verworfen
+        ergebnis.dokumentarten = dict(angereichert.arten)
 
         if not angereichert.felder_uebernommen:
             return

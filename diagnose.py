@@ -598,6 +598,33 @@ ARTNAMEN: dict[str, str] = {
 }
 
 
+def _verworfene_felder(ablage: Any) -> list[str]:
+    """Felder, die der Leser gefunden und wieder verworfen hat.
+
+    Ein verworfenes Feld ist etwas ganz anderes als ein nicht gefundenes:
+    der Wert stand da, aber sein Zitat war im Text nicht auffindbar oder er
+    lag ausserhalb der Plausibilitaetsgrenzen. Wird das nicht getrennt
+    gezaehlt, sieht ein zu enges Muster aus wie eine leere Quelle.
+    """
+    zeile = ablage.eine(
+        "SELECT roh_felder FROM lauf WHERE roh_felder LIKE '%anreicherung%'"
+        " ORDER BY id DESC LIMIT 1")
+    if zeile is None:
+        return []
+    try:
+        daten = (json.loads(zeile["roh_felder"] or "{}") or {}).get("anreicherung") or {}
+    except json.JSONDecodeError:
+        return []
+    verworfen = int(daten.get("felder_verworfen") or 0)
+    if not verworfen:
+        return []
+    return ["", f"Im letzten Lauf wurden **{verworfen} Feld(er) wieder verworfen** — "
+                "der Wert stand da, aber sein wörtliches Zitat war im Text nicht "
+                "auffindbar oder der Wert lag außerhalb der Plausibilitätsgrenzen "
+                "aus `[gutachten.grenzen]`. Ein falscher Wert ist schlimmer als "
+                "gar keiner (Grundsatz 2)."]
+
+
 def _dokumentarten(ablage: Any) -> list[str]:
     """Was in den abgelegten Dateien ueberhaupt drinsteht.
 
@@ -683,6 +710,7 @@ def _anreicherung(ablage: Any) -> str:
         f"- Felder aus Dokumenten: **{felder}**",
     ]
     teile += _dokumentarten(ablage)
+    teile += _verworfene_felder(ablage)
 
     if felder:
         zeilen = ablage.alle(

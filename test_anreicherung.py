@@ -216,6 +216,24 @@ class TestGutachtenkette(_Grundlage):
         self.assertIn(zeile["art"], ("verkehrswertgutachten", "terminsbestimmung",
                                      "expose", "unbekannt"))
 
+    def test_zwei_dateien_mit_gleichem_namen(self) -> None:
+        """Zwei Dateien eines Objekts koennen denselben Basisnamen tragen.
+        Ohne Unterscheidung waere die zweite als schon vorhanden
+        uebersprungen und die erste ein zweites Mal ausgewertet worden."""
+        from anreicherung import Anreicherung, Ergebnis
+        ziel = Path(self.ordner.name) / "gutachten"
+        ziel.mkdir(parents=True, exist_ok=True)
+        anreicherung_ = Anreicherung(self.k, self.ablage, self.abrufer)
+        ergebnis = Ergebnis()
+        pfade = set()
+        for url in ("https://beispiel.invalid/a/expose.pdf",
+                    "https://beispiel.invalid/b/expose.pdf"):
+            self.abrufer.dateien[url] = b"%PDF-1.4 " + url.encode()
+            pfad = anreicherung_._pdf_holen(url, ziel, "3 K 25/24", ergebnis)
+            self.assertIsNotNone(pfad, url)
+            pfade.add(pfad)
+        self.assertEqual(len(pfade), 2, "Beide Dateien muessen eigene Namen haben.")
+
     def test_zweiter_lauf_laedt_das_pdf_nicht_erneut(self) -> None:
         self._anreichern()
         vorher = len(self.abrufer.abgerufen)
