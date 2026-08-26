@@ -6,6 +6,7 @@ gedacht. Kommt darin ein Zugangsschluessel vor, ist er verbrannt.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import tempfile
@@ -204,6 +205,79 @@ class TestBericht(unittest.TestCase):
         self.ablage.verbindung.commit()
         text = diagnose.erzeuge(self.k, self.ablage)
         self.assertIn("# Diagnosebericht", text)
+
+
+class TestFerndiagnose(unittest.TestCase):
+    """Abschnitte, die sagen, WARUM ein Feld leer bleibt.
+
+    Anlass: ein Bericht aus dem Betrieb zeigte 791 Objekte, bei denen Ort,
+    Objektart und Wohnflaeche saemtlich fehlten. Aus der Ferne liess sich
+    nicht sagen, ob die Quelle sie nicht liefert oder der Parser ihren
+    Namen nicht kennt.
+    """
+
+    def setUp(self) -> None:
+        self.k = lade()
+        self.verzeichnis = tempfile.TemporaryDirectory()
+        self.ablage = db.Ablage(Path(self.verzeichnis.name) / "t.sqlite3")
+        self.ablage.objekt_sichern(
+            {"aktenzeichen": "1 K 1/25", "land": "sachsen", "ort": "Plauen",
+             "verkehrswert": 17000.0},
+            {"verkehrswert": "trefferliste"})
+        self.ablage.objekt_sichern(
+            {"aktenzeichen": "2 K 2/25", "land": "thueringen", "verkehrswert": 25000.0},
+            {"verkehrswert": "trefferliste"})
+
+    def tearDown(self) -> None:
+        self.ablage.schliessen()
+        self.verzeichnis.cleanup()
+
+    def test_feldabdeckung_nennt_fehlende_felder(self) -> None:
+        text = diagnose._feldabdeckung(self.ablage)
+        self.assertIn("Von **2** Objekten", text)
+        self.assertIn("← fehlt ganz", text)
+        zeile = next(z for z in text.splitlines() if z.startswith("| flaeche "))
+        self.assertIn("← fehlt ganz", zeile)
+
+    def test_feldabdeckung_zaehlt_teilweise_belegte_richtig(self) -> None:
+        zeile = next(z for z in diagnose._feldabdeckung(self.ablage).splitlines()
+                     if z.startswith("| ort "))
+        self.assertIn("| 1 |", zeile)
+        self.assertIn("50%", zeile)
+
+    def test_laenderverteilung(self) -> None:
+        text = diagnose._laender(self.ablage)
+        self.assertIn("sachsen", text)
+        self.assertIn("thueringen", text)
+
+    def test_quellfelder_ohne_lauf(self) -> None:
+        self.assertIn("Noch kein Lauf", diagnose._quellfelder(self.ablage))
+
+    def test_quellfelder_nennen_was_nie_ankam(self) -> None:
+        lauf_id = self.ablage.lauf_beginnen()
+        self.ablage.lauf_beenden(lauf_id, status="fertig", roh_felder=json.dumps({
+            "schluessel": {"caseNumber": 30, "marketValue": 30, "municipality": 30},
+            "belegt": {"aktenzeichen": 30, "verkehrswert": 30},
+            "gesichtet": 30,
+        }))
+        text = diagnose._quellfelder(self.ablage)
+        self.assertIn("`municipality`", text, "Der Schlüssel der Quelle muss dastehen.")
+        self.assertIn("← kam nie an", text)
+        zeile = next(z for z in text.splitlines() if z.startswith("| ort "))
+        self.assertIn("← kam nie an", zeile)
+
+    def test_quellfelder_bei_html_rueckfallebene(self) -> None:
+        lauf_id = self.ablage.lauf_beginnen()
+        self.ablage.lauf_beenden(lauf_id, status="fertig", roh_felder=json.dumps(
+            {"schluessel": {}, "belegt": {"aktenzeichen": 5}, "gesichtet": 5}))
+        self.assertIn("HTML-Rückfallebene", diagnose._quellfelder(self.ablage))
+
+    def test_abschnitte_stehen_im_bericht(self) -> None:
+        text = diagnose.erzeuge(self.k, self.ablage)
+        for abschnitt in ("Verteilung je Bundesland", "Feldabdeckung",
+                          "Was die Quelle liefert"):
+            with self.subTest(abschnitt=abschnitt):
+                self.assertIn(f"## {abschnitt}", text)
 
 
 class TestVorlageErneuern(unittest.TestCase):

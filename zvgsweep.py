@@ -20,12 +20,15 @@ Aufruf ohne Home Assistant:
 from __future__ import annotations
 
 import argparse
+import csv
+import json
 import logging
 import sys
 import time
 import urllib.error
 import urllib.request
 import urllib.robotparser
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -61,6 +64,11 @@ class Ergebnis:
     neue_treffer: list[dict[str, Any]] = field(default_factory=list)
     fehler: list[str] = field(default_factory=list)
     dauer: float = 0.0
+    # Diagnose: welche Schluessel die Quelle fuehrt und wie oft sie belegt
+    # waren. Ohne das laesst sich aus der Ferne nicht sagen, warum ein Feld
+    # leer bleibt.
+    roh_schluessel: Counter = field(default_factory=Counter)
+    felder_belegt: Counter = field(default_factory=Counter)
 
 
 # ---------------------------------------------------------------------------
@@ -290,6 +298,13 @@ class Sweep:
                     raise
                 for eintrag in eintraege:
                     ergebnis.gesichtet += 1
+                    ergebnis.roh_schluessel.update(eintrag.get("roh_schluessel") or [])
+                    ergebnis.felder_belegt.update(
+                        feld for feld in ("aktenzeichen", "ort", "plz", "strasse",
+                                          "objektart", "verkehrswert", "flaeche",
+                                          "termin", "gericht", "url", "pdf_links")
+                        if eintrag.get(feld) not in (None, "", [])
+                    )
                     self._verarbeite(eintrag, regelstand_id, ergebnis)
 
             # Fristen fortschreiben: eine Akteneinsicht entsteht, sobald der
@@ -305,6 +320,11 @@ class Sweep:
                 abgelehnt=ergebnis.abgelehnt, handpruefung=ergebnis.handpruefung,
                 treffer=ergebnis.treffer, dauer=ergebnis.dauer,
                 meldung="; ".join(ergebnis.fehler)[:2000],
+                roh_felder=json.dumps({
+                    "schluessel": dict(ergebnis.roh_schluessel.most_common(60)),
+                    "belegt": dict(ergebnis.felder_belegt),
+                    "gesichtet": ergebnis.gesichtet,
+                }, ensure_ascii=False),
             )
             self.melde(ergebnis, fehlerhaft=False)
             self.git.sichern(
@@ -366,12 +386,21 @@ class Sweep:
         else:
             ergebnis.abgelehnt += 1
 
-        if eintrag.get("termin"):
+        # Nur ein DEUTBARES Datum kommt in die Terminliste. Sonst entstuenden
+        # bei jedem Lauf neue Zeilen (der Rohtext schwankt), und aus einem
+        # undeutbaren Termin liesse sich ohnehin keine Frist ableiten.
+        termintag = aufgaben_modul.als_datum(eintrag.get("termin"))
+        if termintag is not None:
             with self.ablage.schreiben() as verbindung:
                 verbindung.execute(
                     "INSERT OR IGNORE INTO termin (objekt_id, datum, gericht) VALUES (?,?,?)",
-                    (objekt_id, str(eintrag.get("termin")), objekt.gericht),
+                    (objekt_id, termintag.isoformat(), objekt.gericht),
                 )
+        elif eintrag.get("termin"):
+            log.warning(
+                "Termin von %s ist nicht als Datum deutbar: %r - keine Frist ableitbar",
+                objekt.aktenzeichen, str(eintrag.get("termin"))[:60],
+            )
             neue = aufgaben_modul.erzeuge(
                 self.k,
                 objekt={"aktenzeichen": objekt.aktenzeichen, "ort": objekt.ort,

@@ -665,6 +665,15 @@ def bewerte(
     else:
         hg_roh, bindend = hg_kasse, "kasse"
 
+    # Deckel am Verkehrswert. Ohne ihn haengt die Kassenrechnung gar nicht am
+    # Objekt: faellt kein Hausgeldvorrecht an, waere das Hoechstgebot fuer
+    # jedes Objekt dasselbe - auch fuer eines mit 2.700 EUR Verkehrswert.
+    deckel_anteil = float(k("kasse.hoechstgebot_deckel_vw", 0.0))
+    if vw and deckel_anteil > 0:
+        deckel = deckel_anteil * float(vw)
+        if deckel < hg_roh:
+            hg_roh, bindend = deckel, "verkehrswert"
+
     hoechstgebot_roh = abrunden(hg_roh, 0)                                   # volle Euro
     hoechstgebot = abrunden(hg_roh, float(k("kasse.gebotsschritt")))         # Gebotsschritt
 

@@ -219,7 +219,8 @@ CREATE TABLE IF NOT EXISTS lauf (
     treffer       INTEGER NOT NULL DEFAULT 0,
     dauer         REAL,
     meldung       TEXT NOT NULL DEFAULT '',
-    regelstand_id INTEGER REFERENCES regelstand(id)
+    regelstand_id INTEGER REFERENCES regelstand(id),
+    roh_felder    TEXT NOT NULL DEFAULT '{}'   -- Diagnose: welche Schluessel die Quelle fuehrt
 );
 CREATE INDEX IF NOT EXISTS ix_lauf_beginn ON lauf(beginn DESC);
 """
@@ -246,6 +247,7 @@ class Ablage:
     NACHZURUESTEN: tuple[tuple[str, str, str], ...] = (
         ("objekt", "gutachten_gelesen", "INTEGER"),
         ("objekt", "akteneinsicht_am", "TEXT"),
+        ("lauf", "roh_felder", "TEXT"),
     )
 
     def _nachruesten(self) -> None:

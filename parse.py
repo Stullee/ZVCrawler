@@ -514,6 +514,10 @@ def _aus_eintrag(knoten: dict[str, Any], land: str) -> dict[str, Any]:
         "pdf_links": _sammle_pdf(knoten),
         "quelle": "json",
         "roh": volltext[:2000],
+        # Welche Schluessel der Knoten fuehrt. Nur fuer die Diagnose: ohne
+        # das laesst sich aus der Ferne nicht sagen, WARUM ein Feld leer
+        # bleibt - ob die Seite es nicht liefert oder ob der Aliasname fehlt.
+        "roh_schluessel": sorted(str(name) for name in knoten),
     }
 
 
@@ -661,6 +665,7 @@ def _aus_html(html: str, land: str) -> list[dict[str, Any]]:
                 "pdf_links": [],
                 "quelle": "html",
                 "roh": text[:2000],
+                "roh_schluessel": [],
             }
         )
     return gefunden

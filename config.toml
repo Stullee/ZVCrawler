@@ -23,6 +23,16 @@ mindestreserve   =  9000.0   # EUR, wird nie angetastet
 # Kassengrenze = eigenkapital - mindestreserve = 31.000 EUR
 gebotsschritt    =    10.0   # EUR; Hoechstgebote werden hierauf abgerundet.
                              # 0 schaltet die Stufung ab (dann volle Euro).
+# Deckel auf das Hoechstgebot, als Vielfaches des Verkehrswerts.
+#
+# Ohne ihn haengt die Kassenrechnung gar nicht am Objekt: faellt kein
+# Hausgeldvorrecht an, ist das Hoechstgebot fuer JEDES Objekt gleich. Ein
+# belegter Fall aus dem Betrieb: 26.160 EUR Hoechstgebot bei 2.700 EUR
+# Verkehrswert - das Zehnfache. Mehr als den Verkehrswert zu bieten ist
+# kein Kassenproblem, sondern ein Denkfehler.
+#
+# 0 schaltet den Deckel ab.
+hoechstgebot_deckel_vw = 1.0
 
 # ---------------------------------------------------------------------------
 # [nebenkosten] - Erwerbsnebenkosten in Prozent des Gebots

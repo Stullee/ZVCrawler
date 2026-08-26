@@ -408,6 +408,102 @@ def _offene_tatsachen(ablage: Any) -> str:
     return "\n".join(teile)
 
 
+def _feldabdeckung(ablage: Any) -> str:
+    """Wie viele Objekte haben welches Feld?
+
+    Das ist der schnellste Weg zu der Frage, warum eine Regel bei allen
+    Objekten offen bleibt: fehlt das Feld ueberall, liegt es am Parser oder
+    an der Quelle - nicht am Regelwerk.
+    """
+    gesamt = ablage.wert("SELECT count(*) FROM objekt") or 0
+    if not gesamt:
+        return "_Keine Objekte._"
+
+    felder = ("aktenzeichen", "ort", "plz", "strasse", "objektart", "gericht", "url",
+              "verkehrswert", "flaeche", "wohnungseigentum", "mea", "baujahr",
+              "sanierungsjahr", "denkmal", "innenbesichtigung", "vermietet",
+              "energieklasse", "ist_miete", "hausgeld", "bog_instandsetzung",
+              "vervielfaeltiger", "abt_ii", "einwohner", "aufgehoben", "pdf_links")
+    ausdruck = ", ".join(
+        f"sum(CASE WHEN {feld} IS NULL OR {feld} = '' OR {feld} = '[]' THEN 0 ELSE 1 END)"
+        f" AS \"{feld}\"" for feld in felder
+    )
+    zeile = ablage.eine(f"SELECT {ausdruck} FROM objekt")
+
+    teile = [f"Von **{gesamt}** Objekten haben:", "",
+             "| Feld | belegt | Anteil | |", "|---|---:|---:|---|"]
+    for feld in felder:
+        anzahl = zeile[feld] or 0
+        anteil = anzahl / gesamt
+        balken = "█" * round(anteil * 12) + "·" * (12 - round(anteil * 12))
+        merker = " **← fehlt ganz**" if anzahl == 0 else ""
+        teile.append(f"| {feld} | {anzahl} | {anteil:.0%} | `{balken}`{merker} |")
+    return "\n".join(teile)
+
+
+def _laender(ablage: Any) -> str:
+    zeilen = ablage.alle(
+        "SELECT land, count(*) AS anzahl, max(gesehen_am) AS zuletzt,"
+        "       sum(CASE WHEN verkehrswert IS NULL THEN 1 ELSE 0 END) AS ohne_vw,"
+        "       sum(CASE WHEN ort IS NULL THEN 1 ELSE 0 END) AS ohne_ort"
+        "  FROM objekt GROUP BY land ORDER BY anzahl DESC"
+    )
+    if not zeilen:
+        return "_Keine Objekte._"
+    teile = ["| Land | Objekte | ohne Verkehrswert | ohne Ort | zuletzt gesehen |",
+             "|---|---:|---:|---:|---|"]
+    for z in zeilen:
+        teile.append(f"| {z['land']} | {z['anzahl']} | {z['ohne_vw']} | {z['ohne_ort']} | "
+                     f"{str(z['zuletzt'] or '')[:16]} |")
+    return "\n".join(teile)
+
+
+def _quellfelder(ablage: Any) -> str:
+    """Welche Schluessel die Trefferliste fuehrt - und welche davon ankamen.
+
+    Bleibt ein Feld bei allen Objekten leer, sagt das hier, woran es liegt:
+    Steht der Schluessel in der Liste, kennt der Parser nur seinen Namen
+    nicht (FELD_ALIASE in parse.py ergaenzen). Steht er nicht darin, liefert
+    die Quelle ihn schlicht nicht.
+    """
+    zeile = ablage.eine(
+        "SELECT roh_felder, beginn FROM lauf"
+        " WHERE roh_felder IS NOT NULL AND roh_felder <> '' AND roh_felder <> '{}'"
+        " ORDER BY id DESC LIMIT 1"
+    )
+    if zeile is None:
+        return ("_Noch kein Lauf hat Quellfelder mitgeschrieben._ Diese Angabe "
+                "entsteht ab dem nächsten Lauf.")
+    try:
+        daten = json.loads(zeile["roh_felder"] or "{}")
+    except json.JSONDecodeError:
+        return "_Die mitgeschriebenen Quellfelder sind unlesbar._"
+
+    schluessel = daten.get("schluessel") or {}
+    belegt = daten.get("belegt") or {}
+    gesichtet = daten.get("gesichtet") or 0
+
+    teile = [f"Aus dem Lauf vom {str(zeile['beginn'])[:19]}, {gesichtet} Objekte.", ""]
+
+    if schluessel:
+        teile += ["**Schlüssel, die die Quelle führt** (wie oft gesehen):", "",
+                  "| Schlüssel | Vorkommen |", "|---|---:|"]
+        teile += [f"| `{name}` | {anzahl} |" for name, anzahl in
+                  sorted(schluessel.items(), key=lambda paar: -paar[1])]
+    else:
+        teile.append("_Die Quelle lieferte kein JSON – der Parser lief auf der "
+                     "HTML-Rückfallebene._")
+
+    teile += ["", "**Davon beim Objekt angekommen:**", "",
+              "| Feld | belegt |", "|---|---:|"]
+    for feld in ("aktenzeichen", "ort", "plz", "strasse", "objektart", "verkehrswert",
+                 "flaeche", "termin", "gericht", "url", "pdf_links"):
+        anzahl = belegt.get(feld, 0)
+        merker = " **← kam nie an**" if not anzahl else ""
+        teile.append(f"| {feld} | {anzahl}{merker} |")
+    return "\n".join(teile)
+
+
 def _laeufe(ablage: Any, anzahl: int = 10) -> str:
     zeilen = ablage.alle(f"SELECT * FROM lauf ORDER BY id DESC LIMIT {int(anzahl)}")
     if not zeilen:
@@ -487,7 +583,7 @@ def _stichprobe(ablage: Any, anzahl: int = 8) -> str:
         "SELECT o.aktenzeichen, o.land, o.ort, o.objektart, o.verkehrswert, o.flaeche,"
         "       o.ist_miete, o.hausgeld, o.einwohner, o.quelle_je_feld,"
         "       b.status, b.hoechstgebot, b.bindende_grenze, b.rendite, b.b,"
-        "       b.bodenmiete, b.traegt_nicht, b.fehlend"
+        "       b.bodenmiete, b.traegt_nicht, b.fehlend, o.zustandstext"
         "  FROM objekt o JOIN bewertung b ON b.objekt_id = o.id"
         " WHERE b.id = (SELECT max(id) FROM bewertung WHERE objekt_id = o.id)"
         " ORDER BY CASE b.status WHEN 'treffer' THEN 0 WHEN 'beobachten' THEN 1"
@@ -511,7 +607,8 @@ def _stichprobe(ablage: Any, anzahl: int = 8) -> str:
               Einwohner {z['einwohner']}
             - Rendite {z['rendite']}, b {z['b']}, Bodenmiete {z['bodenmiete']}
             - Herkunft: {', '.join(f'{f}={h}' for f, h in sorted(quellen.items())) or '—'}
-            - Offen: {', '.join(fehlend) if fehlend else '—'}"""))
+            - Offen: {', '.join(fehlend) if fehlend else '—'}
+            - Rohtext der Trefferliste: `{verdecke(str(z['zustandstext'] or '—'))[:400]}`"""))
     return "\n\n".join(teile)
 
 
@@ -612,6 +709,9 @@ def erzeuge(k: Any, ablage: Any, *, voll: bool = False,
     # kaputten Tabelle abstuerzt, ist nutzlos - gerade dann braucht man ihn.
     for titel, bauen in (
         ("Bestand", lambda: _zahlen(ablage)),
+        ("Verteilung je Bundesland", lambda: _laender(ablage)),
+        ("Feldabdeckung", lambda: _feldabdeckung(ablage)),
+        ("Was die Quelle liefert", lambda: _quellfelder(ablage)),
         ("Status der Objekte", lambda: _status(ablage)),
         ("Ablehnungen nach Regel", lambda: _ablehnungsgruende(ablage)),
         ("Was am häufigsten fehlt", lambda: _offene_tatsachen(ablage)),
