@@ -221,7 +221,9 @@ class TestGutachtenkette(_Grundlage):
         Ohne Unterscheidung waere die zweite als schon vorhanden
         uebersprungen und die erste ein zweites Mal ausgewertet worden."""
         from anreicherung import Anreicherung, Ergebnis
-        ziel = Path(self.ordner.name) / "gutachten"
+        # self.ordner ist bereits ein Path - .name waere nur der Basisname
+        # und der Test schriebe in einen relativen Ordner im Arbeitsbaum.
+        ziel = self.ordner / "gutachten"
         ziel.mkdir(parents=True, exist_ok=True)
         anreicherung_ = Anreicherung(self.k, self.ablage, self.abrufer)
         ergebnis = Ergebnis()
