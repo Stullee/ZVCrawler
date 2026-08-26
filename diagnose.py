@@ -194,6 +194,26 @@ def _pruefe_konfiguration(bericht: Bericht, k: Any) -> None:
             "Sie erzeugen KEINEN neuen Regelstand.",
         )
 
+    try:
+        import konfig as konfig_modul
+        fehlend = konfig_modul.fehlende_schluessel(k.pfad)
+    except Exception:                           # noqa: BLE001
+        fehlend = []
+    if fehlend:
+        bericht.pruefe(
+            "Vollstaendigkeit der Konfiguration", "fehler",
+            f"{len(fehlend)} Einstellung(en) fehlen: "
+            + ", ".join(name for name, _ in fehlend[:8]),
+            "config.toml wird bei einem Update absichtlich nie ueberschrieben - "
+            "deshalb fehlen ihr Einstellungen, die spaeter dazugekommen sind. "
+            "Die zugehoerigen Fassungen bleiben dann stillschweigend wirkungslos. "
+            "Ein Neustart des Add-ons traegt sie nach, ohne vorhandene Werte "
+            "anzutasten.",
+        )
+    else:
+        bericht.pruefe("Vollstaendigkeit der Konfiguration", "gut",
+                       "alle Einstellungen der Auslieferung vorhanden")
+
     kontakt = str(k("sweep.kontakt", "")).strip()
     if not kontakt or kontakt == "kontakt@example.org":
         bericht.pruefe(

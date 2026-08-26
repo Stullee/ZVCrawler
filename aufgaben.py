@@ -31,15 +31,25 @@ def als_datum(wert: Any) -> date | None:
     text = str(wert).strip()
     if not text:
         return None
-    for form in ("%Y-%m-%d", "%d.%m.%Y", "%d.%m.%y", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+    # Die Trefferliste liefert Zeitpunkte als "$D2026-10-15T08:00:00.000Z" -
+    # eine Serialisierungsmarke vor dem ISO-Zeitstempel. Ohne dieses
+    # Abstreifen war KEIN Termin deutbar und es entstand keine einzige
+    # Aufgabe.
+    if text.startswith("$D"):
+        text = text[2:]
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text).date()
+    except ValueError:
+        pass
+    for form in ("%Y-%m-%d", "%d.%m.%Y", "%d.%m.%y", "%Y-%m-%dT%H:%M:%S",
+                 "%Y-%m-%d %H:%M:%S"):
         try:
             return datetime.strptime(text[: len(form) + 2].strip(), form).date()
         except ValueError:
             continue
-    try:
-        return datetime.fromisoformat(text).date()
-    except ValueError:
-        return None
+    return None
 
 
 def erzeuge(

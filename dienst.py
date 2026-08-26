@@ -101,6 +101,26 @@ def main(argumente: list[str] | None = None) -> int:
             log.info("Vorlage angelegt: %s", pfad)
 
     k = konfig.lade(werte.konfig)
+
+    # Schluessel nachtragen, die in der Auslieferung dazugekommen sind.
+    # config.toml wird bei einem Update absichtlich nie ueberschrieben -
+    # ohne diesen Nachtrag bliebe jede neue Einstellung stillschweigend
+    # wirkungslos, und Abschnitte, die es noch gar nicht gab, liessen die
+    # Dossier-Erzeugung abbrechen. Vorhandene Werte bleiben unberuehrt.
+    try:
+        nachgetragen, sicherung = konfig.ergaenze_fehlende(k.pfad)
+    except konfig.KonfigFehler as fehler:
+        log.error("Konfiguration konnte nicht ergaenzt werden: %s", fehler)
+        nachgetragen, sicherung = [], None
+    if nachgetragen:
+        log.warning(
+            "%d Einstellung(en) in %s nachgetragen, die in der Auslieferung "
+            "dazugekommen sind: %s. Die bisherige Fassung liegt als %s daneben.",
+            len(nachgetragen), k.pfad, ", ".join(nachgetragen),
+            sicherung.name if sicherung else "—",
+        )
+        k = konfig.lade(werte.konfig)
+
     log.info("Konfiguration aus %s (Prüfsumme %s)", k.pfad, k.datei_hash[:16])
 
     datenbank = werte.datenbank or str(k("ablage.datenbank"))

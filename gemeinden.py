@@ -37,9 +37,13 @@ ZUSATZ_NACH_KOMMA = re.compile(r",\s*(?:Stadt|Landeshauptstadt|Kreisstadt|Hochsc
                                re.IGNORECASE)
 
 #: Vorangestellte Beinamen, unter denen der Ort auch ohne sie gesucht wird.
+#: "Stadt " steht hier, weil die Trefferlisten "Stadt Südliches Anhalt"
+#: schreiben, das Register aber "Südliches Anhalt, Stadt". Es wird eine
+#: ZUSAETZLICHE Variante erzeugt, nicht ersetzt - sonst waere "Stadt Wehlen"
+#: in Sachsen nicht mehr auffindbar.
 VORSATZ = re.compile(r"^(?:Lutherstadt|Hansestadt|Bergstadt|Barlachstadt|Universitaetsstadt"
                      r"|Universitätsstadt|Wissenschaftsstadt|Heilbad|Seebad|Ostseebad"
-                     r"|Kurort)\s+", re.IGNORECASE)
+                     r"|Kurort|Stadt|Gemeinde|Flecken)\s+", re.IGNORECASE)
 
 
 @dataclass(frozen=True)

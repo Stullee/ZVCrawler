@@ -15,7 +15,7 @@ import tomllib
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 # Die mitgelieferte Vorlage. Fehlt config.toml am Ablageort, wird sie
 # von hier kopiert - ein Update ueberschreibt die Nutzerfassung nie.
@@ -237,6 +237,123 @@ def lade(pfad: str | os.PathLike[str] | None = None) -> Konfig:
         except tomllib.TOMLDecodeError as fehler:
             raise KonfigFehler(f"{pfad} ist kein gueltiges TOML: {fehler}") from fehler
     return Konfig(daten, pfad)
+
+
+def _blaetter(baum: dict[str, Any], pfad: str = "") -> Iterator[tuple[str, Any]]:
+    """Alle Blattschluessel eines TOML-Baums als Punktpfade."""
+    for name, wert in baum.items():
+        voll = f"{pfad}.{name}" if pfad else name
+        if isinstance(wert, dict):
+            yield from _blaetter(wert, voll)
+        else:
+            yield voll, wert
+
+
+def fehlende_schluessel(pfad: str | os.PathLike[str]) -> list[tuple[str, Any]]:
+    """Schluessel, die die mitgelieferte Fassung kennt und diese Datei nicht.
+
+    Der Anlass ist belegt: config.toml unter /config/zvg wird bei einem
+    Update ABSICHTLICH nie ueberschrieben, damit Nutzeraenderungen erhalten
+    bleiben. Damit war nach mehreren Fassungen der Deckel auf das
+    Hoechstgebot stillschweigend abgeschaltet und die Dossier-Erzeugung
+    brach ab - ohne dass irgendwo etwas davon stand.
+    """
+    ziel = Path(pfad)
+    if not ziel.exists() or not VORLAGE_KONFIG.exists():
+        return []
+    if ziel.resolve() == VORLAGE_KONFIG.resolve():
+        return []
+
+    with open(ziel, "rb") as datei:
+        vorhanden = dict(_blaetter(tomllib.load(datei)))
+    with open(VORLAGE_KONFIG, "rb") as datei:
+        mitgeliefert = dict(_blaetter(tomllib.load(datei)))
+
+    return [(name, wert) for name, wert in mitgeliefert.items() if name not in vorhanden]
+
+
+def _als_toml(wert: Any) -> str:
+    """Ein Wert in TOML-Schreibweise. Nur die Formen, die hier vorkommen."""
+    if isinstance(wert, bool):
+        return "true" if wert else "false"
+    if isinstance(wert, (int, float)):
+        return repr(wert)
+    if isinstance(wert, list):
+        return "[" + ", ".join(_als_toml(x) for x in wert) + "]"
+    return '"' + str(wert).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def ergaenze_fehlende(pfad: str | os.PathLike[str]) -> tuple[list[str], Path | None]:
+    """Traegt fehlende Schluessel nach, ohne vorhandene anzutasten.
+
+    Gearbeitet wird auf dem TEXT, nicht auf dem geparsten Baum - sonst
+    gingen die Kommentare verloren, und die sind hier die halbe
+    Dokumentation. Ein Schluessel wird direkt hinter seine Abschnitts-
+    ueberschrift gesetzt; fehlt der ganze Abschnitt, wird er angehaengt.
+
+    Bestehende Werte werden NIE geaendert. Gibt (nachgetragene Pfade,
+    Sicherung) zurueck.
+    """
+    fehlend = fehlende_schluessel(pfad)
+    if not fehlend:
+        return [], None
+
+    ziel = Path(pfad)
+    sicherung = ziel.with_name(f"{ziel.name}.vorher-{date.today().isoformat()}")
+    zaehler = 1
+    while sicherung.exists():
+        sicherung = ziel.with_name(f"{ziel.name}.vorher-{date.today().isoformat()}-{zaehler}")
+        zaehler += 1
+    shutil.copy2(ziel, sicherung)
+
+    zeilen = ziel.read_text(encoding="utf-8").splitlines()
+    vermerk = f"  # nachgetragen {date.today().isoformat()}"
+
+    # Nach Abschnitt gruppieren, damit ein fehlender Abschnitt einmal entsteht.
+    nach_abschnitt: dict[str, list[tuple[str, Any]]] = {}
+    for voll, wert in fehlend:
+        abschnitt, _, name = voll.rpartition(".")
+        nach_abschnitt.setdefault(abschnitt, []).append((name, wert))
+
+    nachgetragen: list[str] = []
+    angehaengt: list[str] = []
+
+    for abschnitt, eintraege in sorted(nach_abschnitt.items()):
+        kopf = f"[{abschnitt}]"
+        stelle = next((i for i, z in enumerate(zeilen) if z.strip() == kopf), None)
+
+        if stelle is None and abschnitt:
+            angehaengt.append("")
+            angehaengt.append(f"# Nachgetragen am {date.today().isoformat()}, weil dieser")
+            angehaengt.append("# Abschnitt in der Auslieferung dazugekommen ist.")
+            angehaengt.append(kopf)
+            for name, wert in eintraege:
+                angehaengt.append(f"{name} = {_als_toml(wert)}")
+                nachgetragen.append(f"{abschnitt}.{name}")
+            continue
+
+        einfuegen = [f"{name} = {_als_toml(wert)}{vermerk}" for name, wert in eintraege]
+        for name, _ in eintraege:
+            nachgetragen.append(f"{abschnitt}.{name}" if abschnitt else name)
+        if stelle is None:                      # Schluessel ohne Abschnitt
+            angehaengt.extend([""] + einfuegen)
+        else:
+            zeilen[stelle + 1:stelle + 1] = einfuegen
+
+    ziel.write_text("\n".join(zeilen + angehaengt) + "\n", encoding="utf-8")
+
+    # Gegenprobe: die Datei muss danach lesbar sein und alles enthalten.
+    try:
+        with open(ziel, "rb") as datei:
+            tomllib.load(datei)
+    except tomllib.TOMLDecodeError as fehler:
+        shutil.copy2(sicherung, ziel)
+        raise KonfigFehler(
+            f"Das Nachtragen haette {ziel} unlesbar gemacht ({fehler}). Die bisherige "
+            "Fassung wurde wiederhergestellt."
+        ) from fehler
+
+    return sorted(nachgetragen), sicherung
 
 
 def vorlage_erneuern(konfig_dir: str | os.PathLike[str], name: str) -> tuple[Path, Path]:

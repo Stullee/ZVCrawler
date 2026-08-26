@@ -497,12 +497,17 @@ def _aus_eintrag(knoten: dict[str, Any], land: str) -> dict[str, Any]:
         str(v) for v in knoten.values() if isinstance(v, (str, int, float))
     )
 
+    # Die Anschrift steht als ein Stueck da. Was das eigene Feld nicht
+    # liefert, wird daraus gezogen - ein ausdruecklich gefuehrter Wert
+    # schlaegt dabei immer den aus der Anschrift gelesenen.
+    anschrift = zerlege_anschrift(_text(_hole(knoten, "strasse")))
+
     return {
         "aktenzeichen": az or (str(az_roh) if az_roh else ""),
         "land": land,
-        "ort": _text(_hole(knoten, "ort")),
-        "plz": _text(_hole(knoten, "plz")),
-        "strasse": _text(_hole(knoten, "strasse")),
+        "ort": _text(_hole(knoten, "ort")) or anschrift["ort"],
+        "plz": _text(_hole(knoten, "plz")) or anschrift["plz"],
+        "strasse": anschrift["strasse"] or _text(_hole(knoten, "strasse")),
         "objektart": _text(_hole(knoten, "objektart")),
         "verkehrswert": verkehrswert,
         "termin": _text(_hole(knoten, "termin")),
@@ -518,6 +523,44 @@ def _aus_eintrag(knoten: dict[str, Any], land: str) -> dict[str, Any]:
         # das laesst sich aus der Ferne nicht sagen, WARUM ein Feld leer
         # bleibt - ob die Seite es nicht liefert oder ob der Aliasname fehlt.
         "roh_schluessel": sorted(str(name) for name in knoten),
+    }
+
+
+#: Die Trefferliste fuehrt die vollstaendige Anschrift in EINEM Feld:
+#:   "Schulplatz  10, 06369 Köthen (Anhalt), OT Löbnitz"
+#:   "Köthener Straße 12, 06369 Stadt Südliches Anhalt, OT Reinsdorf"
+#:   "In den Liegen unten in den Birken, 06536 Südharz, Questenberg"
+#: Ohne diese Zerlegung bleiben Ort und Postleitzahl leer - und damit B.6
+#: bei jedem Objekt offen.
+MUSTER_ANSCHRIFT = re.compile(
+    r"(?P<strasse>.*?),\s*(?P<plz>\d{5})\s+(?P<ort>[^,]+?)"
+    r"(?:\s*,\s*(?:OT|Ortsteil)?\s*(?P<ortsteil>[^,]+))?\s*$",
+    re.IGNORECASE,
+)
+
+
+def zerlege_anschrift(text: str | None) -> dict[str, str | None]:
+    """Zerlegt eine Anschrift in Strasse, Postleitzahl, Ort und Ortsteil.
+
+    Greift das Muster nicht, bleibt der Text unveraendert als Strasse
+    stehen und alles andere ist None - es wird nichts geraten.
+    """
+    leer: dict[str, str | None] = {"strasse": None, "plz": None, "ort": None,
+                                   "ortsteil": None}
+    if not text:
+        return leer
+
+    sauber = " ".join(str(text).split())
+    treffer = MUSTER_ANSCHRIFT.match(sauber)
+    if not treffer:
+        return {**leer, "strasse": sauber or None}
+
+    return {
+        "strasse": (treffer.group("strasse") or "").strip(" ,") or None,
+        "plz": treffer.group("plz"),
+        "ort": (treffer.group("ort") or "").strip() or None,
+        "ortsteil": (treffer.group("ortsteil") or "").strip() or None
+        if treffer.group("ortsteil") else None,
     }
 
 
