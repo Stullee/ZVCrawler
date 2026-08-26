@@ -220,6 +220,20 @@ class Sweep:
 
         return gefunden
 
+    def _volle_adresse(self, pfad: str | None) -> str | None:
+        """Macht aus einem Pfad eine vollstaendige Adresse.
+
+        Die Quelle fuehrt keine fertige Adresse, sondern Landkennung und
+        Objektkennung - daraus baut parse den Pfad, und hier kommt der
+        Rechnername davor.
+        """
+        if not pfad:
+            return None
+        if str(pfad).startswith(("http://", "https://")):
+            return str(pfad)
+        basis = str(self.k("sweep.quellen.basis")).rstrip("/")
+        return f"{basis}/{str(pfad).lstrip('/')}"
+
     # -- Umformung -----------------------------------------------------------
 
     def zu_objekt(self, eintrag: dict[str, Any]) -> tuple[Objekt, dict[str, str]]:
@@ -230,9 +244,13 @@ class Sweep:
         Falle 3: 'Sonstiges' als Objektart ist wertlos.
         Falle 4: aufgehobene Termine werden markiert.
         """
-        roh = " ".join(str(eintrag.get(f) or "") for f in ("titel", "roh", "objektart"))
-        muster = [str(m).lower() for m in self.k("kanal.muster_aufgehoben")]
-        aufgehoben = any(m in roh.lower() for m in muster) or None
+        # Falle 4: aufgehobene Termine. Fuehrt die Quelle einen Wahrheitswert,
+        # gilt der; sonst bleibt die Textsuche als Rueckfallebene.
+        aufgehoben = eintrag.get("aufgehoben")
+        if aufgehoben is None:
+            roh = " ".join(str(eintrag.get(f) or "") for f in ("titel", "roh", "objektart"))
+            muster = [str(m).lower() for m in self.k("kanal.muster_aufgehoben")]
+            aufgehoben = True if any(m in roh.lower() for m in muster) else None
 
         ort = eintrag.get("ort")
         # Mehrdeutige Ortsnamen ("Neustadt") liefern None - dann bleibt B.6
@@ -248,7 +266,7 @@ class Sweep:
             strasse=eintrag.get("strasse"),
             objektart=eintrag.get("objektart"),
             gericht=eintrag.get("gericht"),
-            url=eintrag.get("url"),
+            url=self._volle_adresse(eintrag.get("url")),
             termin=eintrag.get("termin"),
             verkehrswert=eintrag.get("verkehrswert"),
             flaeche=eintrag.get("flaeche"),

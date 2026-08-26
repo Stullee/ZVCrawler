@@ -842,11 +842,16 @@ def bewerte(
     if objekt.aufgehoben:
         warnungen.append("Termin ist als aufgehoben markiert. Vor jeder Fahrt beim Gericht gegenpruefen.")
 
-    # --- Objektart wertlos (Falle 3) ---------------------------------------
-    wertlos = [str(x).lower() for x in k("kanal.objektart_wertlos")]
-    if (objekt.objektart or "").strip().lower() in wertlos:
+    # --- Objektart (Falle 3) ------------------------------------------------
+    # Eine FEHLENDE Objektart ist etwas anderes als eine wertlose. Beide
+    # fuehren in die Handpruefung, aber nur die zweite ist eine Warnung.
+    wertlos = [str(x).lower() for x in k("kanal.objektart_wertlos") if str(x).strip()]
+    art = (objekt.objektart or "").strip()
+    if not art:
+        fehlend.append("Objektart")
+    elif any(w in art.lower() for w in wertlos):
         warnungen.append(
-            f"Objektart '{objekt.objektart or '-'}' ist wertlos - immer Handpruefung. "
+            f"Objektart '{art}' ist wertlos - immer Handpruefung. "
             "In Greiz steckte dahinter ein Wohnhaus."
         )
         fehlend.append("Objektart")

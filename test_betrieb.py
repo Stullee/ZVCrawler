@@ -345,3 +345,178 @@ class TestFehlendeEinstellungInDerOberflaeche(unittest.TestCase):
         urllib.request.urlopen(urllib.request.Request(
             f"{self.basis}/konfig/ergaenzen", data=b"", method="POST"), timeout=15)
         self.assertEqual(self.ablage.wert("SELECT count(*) FROM regelstand"), vorher + 1)
+
+
+class TestQuellfelder(unittest.TestCase):
+    """Die Schluesselnamen der Trefferliste, aus dem Diagnosebericht.
+
+    Belegt: verkehrswert_zahl steht bei allen 808 Objekten, verkehrswert
+    nur bei 150. Wer nur den zweiten kennt, verliert vier Fuenftel der
+    Verkehrswerte - genau das war der Zustand.
+    """
+
+    #: Ein Datensatz der reichen Bauform, woertlich aus dem Bericht.
+    REICH = {
+        "aktenzeichen": "0006 K 0006-2024",
+        "versteigerungstermin": "$D2026-11-06T08:30:00.000Z",
+        "adresse": "Meiereistr. 9, 06847 Dessau-Roßlau",
+        "abgesagt": False,
+        "verkehrswert": "35.600 €",
+        "key": "0006K0006-2024-dessau-roßlau",
+        "id": "be382a27-59e3-427b-9ce2-06dcb364343f",
+        "aufgehoben": False,
+        "verkehrswert_zahl": 35600,
+        "is_new": False,
+        "amtsgericht": "Dessau-Roßlau",
+        "besichtigung_moeglich": False,
+        "bundeslandkey": "sachsen-anhalt",
+        "objekt_art": "Einfamilienhaus",
+        "database_insert_date": "$D2026-08-16T05:15:00.000Z",
+    }
+
+    #: Die schlanke Bauform - vier Fuenftel der Objekte sehen so aus.
+    SCHLANK = {
+        "verkehrswert_zahl": 573000,
+        "versteigerungstermin": "$D2026-09-01T07:00:00.000Z",
+        "database_insert_date": "$D2026-06-18T15:33:00.000Z",
+        "key": "12 K 19-23-halberstadt",
+        "abgesagt": False,
+        "id": "8afcd88d-ce9d-4d19-8d61-e6c92d25c7b6",
+        "adresse": "Bruchweg 25, 38822 Emersleben",
+        "aktenzeichen": "12 K 19-23",
+        "is_new": True,
+        "aufgehoben": False,
+        "bundeslandkey": "sachsen-anhalt",
+        "besichtigung_moeglich": False,
+    }
+
+    def test_verkehrswert_aus_der_zahl(self) -> None:
+        """Die schlanke Bauform fuehrt NUR verkehrswert_zahl."""
+        eintrag = parse._aus_eintrag(self.SCHLANK, "sachsen-anhalt")
+        self.assertEqual(eintrag["verkehrswert"], 573000.0)
+
+    def test_zahl_schlaegt_text(self) -> None:
+        """Steht beides da, gewinnt die Zahl - sie braucht keine Deutung."""
+        eintrag = parse._aus_eintrag(self.REICH, "sachsen-anhalt")
+        self.assertEqual(eintrag["verkehrswert"], 35600.0)
+
+    def test_verkehrswert_null_ist_keine_angabe(self) -> None:
+        """Es kamen Objekte mit Verkehrswert 0 an - daraus wurde ein
+        Hoechstgebot von 0 EUR statt eines offenen Feldes."""
+        eintrag = parse._aus_eintrag({**self.SCHLANK, "verkehrswert_zahl": 0},
+                                     "sachsen-anhalt")
+        self.assertIsNone(eintrag["verkehrswert"])
+
+    def test_unsinnig_hoher_wert_wird_verworfen(self) -> None:
+        eintrag = parse._aus_eintrag({**self.SCHLANK, "verkehrswert_zahl": 99_000_000},
+                                     "sachsen-anhalt")
+        self.assertIsNone(eintrag["verkehrswert"])
+
+    def test_objektart_mit_unterstrich(self) -> None:
+        self.assertEqual(parse._aus_eintrag(self.REICH, "sachsen-anhalt")["objektart"],
+                         "Einfamilienhaus")
+
+    def test_fehlende_objektart_bleibt_none(self) -> None:
+        self.assertIsNone(parse._aus_eintrag(self.SCHLANK, "sachsen-anhalt")["objektart"])
+
+    def test_ort_und_plz_aus_der_adresse(self) -> None:
+        for knoten, ort, plz in ((self.REICH, "Dessau-Roßlau", "06847"),
+                                 (self.SCHLANK, "Emersleben", "38822")):
+            with self.subTest(ort=ort):
+                eintrag = parse._aus_eintrag(knoten, "sachsen-anhalt")
+                self.assertEqual(eintrag["ort"], ort)
+                self.assertEqual(eintrag["plz"], plz)
+
+    def test_gerichtsort_wird_nicht_fuer_den_objektort_gehalten(self) -> None:
+        """Das Amtsgericht sitzt oft woanders als das Objekt."""
+        knoten = {**self.REICH, "adresse": "Bruchweg 25, 38822 Emersleben",
+                  "amtsgericht": "Halberstadt"}
+        eintrag = parse._aus_eintrag(knoten, "sachsen-anhalt")
+        self.assertEqual(eintrag["ort"], "Emersleben")
+        self.assertEqual(eintrag["gericht"], "Halberstadt")
+
+    def test_aufgehoben_als_wahrheitswert(self) -> None:
+        """Falle 4: die Quelle fuehrt zwei Wahrheitswerte statt Text."""
+        self.assertIs(parse._aus_eintrag(self.REICH, "sachsen-anhalt")["aufgehoben"], False)
+        self.assertIs(parse._aus_eintrag({**self.REICH, "aufgehoben": True},
+                                         "sachsen-anhalt")["aufgehoben"], True)
+        self.assertIs(parse._aus_eintrag({**self.REICH, "abgesagt": True},
+                                         "sachsen-anhalt")["aufgehoben"], True)
+
+    def test_ohne_angabe_bleibt_aufgehoben_offen(self) -> None:
+        """Schweigen ist kein Nein - vor jeder Fahrt wird gegengeprueft."""
+        knoten = {k: v for k, v in self.REICH.items()
+                  if k not in ("aufgehoben", "abgesagt")}
+        self.assertIsNone(parse._aus_eintrag(knoten, "sachsen-anhalt")["aufgehoben"])
+
+    def test_adresse_der_detailseite(self) -> None:
+        eintrag = parse._aus_eintrag(self.REICH, "sachsen-anhalt")
+        self.assertTrue(eintrag["url"].startswith("/sachsen-anhalt/"))
+
+    def test_kennung_mit_leerzeichen_wird_maskiert(self) -> None:
+        eintrag = parse._aus_eintrag(self.SCHLANK, "sachsen-anhalt")
+        self.assertNotIn(" ", eintrag["url"])
+        self.assertIn("%20", eintrag["url"])
+
+    def test_termin_wird_deutbar(self) -> None:
+        eintrag = parse._aus_eintrag(self.REICH, "sachsen-anhalt")
+        self.assertEqual(aufgaben.als_datum(eintrag["termin"]), date(2026, 11, 6))
+
+    def test_beide_bauformen_ergeben_ein_vollstaendiges_objekt(self) -> None:
+        """Der Durchstich: aus dem Rohdatensatz bis zur Bewertung."""
+        datei = Path(__file__).with_name("gemeinden.csv")
+        if not datei.exists():
+            self.skipTest("gemeinden.csv fehlt")
+        verzeichnis = gemeinden.lade(datei)
+        k = konfig.lade("config.toml")
+
+        for name, knoten in (("reich", self.REICH), ("schlank", self.SCHLANK)):
+            with self.subTest(bauform=name):
+                eintrag = parse._aus_eintrag(knoten, "sachsen-anhalt")
+                gemeinde = verzeichnis.finde(eintrag["ort"], "sachsen-anhalt")
+                objekt = Objekt(
+                    aktenzeichen=eintrag["aktenzeichen"], land="sachsen-anhalt",
+                    ort=eintrag["ort"], plz=eintrag["plz"],
+                    objektart=eintrag["objektart"],
+                    verkehrswert=eintrag["verkehrswert"],
+                    aufgehoben=eintrag["aufgehoben"],
+                    einwohner=gemeinde.einwohner if gemeinde else None,
+                    quellen={"verkehrswert": Herkunft.TREFFERLISTE},
+                )
+                bewertung = regeln.bewerte(objekt, k)
+                self.assertIsNotNone(eintrag["verkehrswert"])
+                self.assertIsNotNone(bewertung.hoechstgebot)
+                self.assertIsNotNone(bewertung.gik, "Ohne Verkehrswert keine GIK")
+
+
+class TestObjektartFalle3(unittest.TestCase):
+    """Eine FEHLENDE Objektart ist etwas anderes als eine wertlose."""
+
+    def setUp(self) -> None:
+        self.k = konfig.lade("config.toml")
+
+    def _bewerte(self, art):
+        return regeln.bewerte(
+            Objekt(aktenzeichen="X 1/25", land="sachsen", objektart=art,
+                   verkehrswert=20000.0), self.k)
+
+    def test_fehlende_art_warnt_nicht(self) -> None:
+        for art in (None, "", "   "):
+            with self.subTest(art=art):
+                bewertung = self._bewerte(art)
+                self.assertFalse([w for w in bewertung.warnungen if "wertlos" in w])
+                self.assertIn("Objektart", bewertung.fehlende_tatsachen)
+
+    def test_sonstiges_warnt(self) -> None:
+        bewertung = self._bewerte("Sonstiges")
+        self.assertTrue([w for w in bewertung.warnungen if "wertlos" in w])
+        self.assertTrue([w for w in bewertung.warnungen if "Greiz" in w])
+
+    def test_sonstiges_als_teil_einer_aufzaehlung(self) -> None:
+        bewertung = self._bewerte("land- und forstwirtschaftlich genutztes Grundstück, Sonstiges")
+        self.assertTrue([w for w in bewertung.warnungen if "wertlos" in w])
+
+    def test_brauchbare_art_warnt_nicht(self) -> None:
+        bewertung = self._bewerte("Einfamilienhaus")
+        self.assertFalse([w for w in bewertung.warnungen if "wertlos" in w])
+        self.assertNotIn("Objektart", bewertung.fehlende_tatsachen)

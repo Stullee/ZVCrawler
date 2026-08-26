@@ -19,6 +19,7 @@ import json
 import re
 import unicodedata
 from html.parser import HTMLParser
+from urllib.parse import quote
 from typing import Any, Iterator
 
 # ===========================================================================
@@ -413,20 +414,46 @@ MUSTER_NEXT_FLIGHT = re.compile(
 )
 
 # Schluesselnamen, unter denen die Seite ihre Felder fuehren kann.
+#: Feldname -> Schluessel, unter denen die Quelle ihn fuehren kann.
+#: Die Reihenfolge entscheidet: der erste belegte Schluessel gewinnt.
+#:
+#: Die Namen mit Unterstrich stammen aus dem laufenden Betrieb - der
+#: Diagnosebericht schreibt mit, welche Schluessel die Trefferliste fuehrt.
+#: Belegt: verkehrswert_zahl steht bei ALLEN Objekten, verkehrswert nur bei
+#: knapp einem Fuenftel. Wer nur den zweiten kennt, verliert vier Fuenftel
+#: der Verkehrswerte.
 FELD_ALIASE: dict[str, tuple[str, ...]] = {
-    "aktenzeichen": ("aktenzeichen", "az", "caseNumber", "case_number", "fileNumber", "geschaeftszeichen"),
-    "verkehrswert": ("verkehrswert", "marketValue", "market_value", "wert", "value", "preis", "price", "estimatedValue"),
+    "aktenzeichen": ("aktenzeichen", "az", "caseNumber", "case_number", "fileNumber",
+                     "geschaeftszeichen"),
+    # verkehrswert_zahl ist die Zahl, verkehrswert der Text ("35.600 €").
+    # Die Zahl zuerst - sie ist haeufiger und braucht keine Deutung.
+    "verkehrswert": ("verkehrswert_zahl", "verkehrswert", "marketValue", "market_value",
+                     "wert", "value", "preis", "price", "estimatedValue"),
     "ort": ("ort", "stadt", "city", "location", "place", "gemeinde"),
     "plz": ("plz", "postleitzahl", "zip", "zipCode", "postalCode"),
-    "strasse": ("strasse", "straße", "street", "adresse", "address"),
-    "objektart": ("objektart", "art", "type", "propertyType", "objekttyp", "kategorie", "category"),
-    "termin": ("termin", "terminDatum", "date", "auctionDate", "appointment", "versteigerungstermin", "datum"),
-    "gericht": ("gericht", "amtsgericht", "court", "courtName"),
-    "url": ("url", "link", "href", "slug", "detailUrl", "permalink"),
+    "strasse": ("adresse", "strasse", "straße", "street", "address"),
+    "objektart": ("objekt_art", "objektart", "art", "type", "propertyType", "objekttyp",
+                  "kategorie", "category"),
+    "termin": ("versteigerungstermin", "termin", "terminDatum", "date", "auctionDate",
+               "appointment", "datum"),
+    "gericht": ("amtsgericht", "gericht", "court", "courtName"),
+    "url": ("url", "link", "href", "detailUrl", "permalink"),
     "titel": ("titel", "title", "name", "bezeichnung", "headline"),
-    "flaeche": ("wohnflaeche", "wohnfläche", "flaeche", "fläche", "area", "livingArea", "size"),
+    "flaeche": ("wohnflaeche", "wohnfläche", "flaeche", "fläche", "area", "livingArea",
+                "size"),
     "status": ("status", "zustand", "state", "verfahrensstand"),
+    # Falle 4: aufgehobene Termine. Die Quelle fuehrt dafuer zwei
+    # Wahrheitswerte - deutlich verlaesslicher als das Raten aus Text.
+    "aufgehoben": ("aufgehoben", "abgesagt", "cancelled", "canceled"),
+    # Aus key und bundeslandkey laesst sich die Detailadresse bauen.
+    "kennung": ("key", "slug"),
+    "landkennung": ("bundeslandkey", "bundesland", "landkey"),
 }
+
+#: Ein Verkehrswert ausserhalb dieser Grenzen gilt als NICHT angegeben.
+#: Belegt: es kamen Objekte mit Verkehrswert 0 an, und daraus wurde ein
+#: Hoechstgebot von 0 EUR statt eines offenen Feldes.
+VERKEHRSWERT_GRENZEN = (500.0, 5_000_000.0)
 
 
 def _durchlaufe(knoten: Any) -> Iterator[dict[str, Any]]:
@@ -491,6 +518,11 @@ def _aus_eintrag(knoten: dict[str, Any], land: str) -> dict[str, Any]:
     verkehrswert = zu_zahl(str(vw)) if vw is not None else None
     if verkehrswert is None:
         verkehrswert = preis_aus_az
+    # Ein Verkehrswert von 0 ist keine Angabe, sondern eine Luecke.
+    if verkehrswert is not None and not (
+        VERKEHRSWERT_GRENZEN[0] <= verkehrswert <= VERKEHRSWERT_GRENZEN[1]
+    ):
+        verkehrswert = None
 
     titel = _hole(knoten, "titel")
     volltext = " ".join(
@@ -512,10 +544,11 @@ def _aus_eintrag(knoten: dict[str, Any], land: str) -> dict[str, Any]:
         "verkehrswert": verkehrswert,
         "termin": _text(_hole(knoten, "termin")),
         "gericht": _text(_hole(knoten, "gericht")),
-        "url": _text(_hole(knoten, "url")),
+        "url": _text(_hole(knoten, "url")) or _pfad_aus_kennung(knoten),
         "titel": _text(titel),
         "flaeche": zu_zahl(str(_hole(knoten, "flaeche"))) if _hole(knoten, "flaeche") is not None else None,
-        "aufgehoben": None,          # wird vom Sweep anhand der Muster gesetzt
+        # Falle 4: die Quelle fuehrt zwei Wahrheitswerte. Einer davon reicht.
+        "aufgehoben": _aufgehoben(knoten),
         "pdf_links": _sammle_pdf(knoten),
         "quelle": "json",
         "roh": volltext[:2000],
@@ -564,6 +597,20 @@ def zerlege_anschrift(text: str | None) -> dict[str, str | None]:
     }
 
 
+def _wahrheit(wert: Any) -> bool | None:
+    """Deutet einen Wahrheitswert. Unbekannt -> None, nie False."""
+    if wert is None:
+        return None
+    if isinstance(wert, bool):
+        return wert
+    text = str(wert).strip().lower()
+    if text in ("true", "wahr", "ja", "yes", "1"):
+        return True
+    if text in ("false", "falsch", "nein", "no", "0"):
+        return False
+    return None
+
+
 def _text(wert: Any) -> str | None:
     if wert is None:
         return None
@@ -571,6 +618,41 @@ def _text(wert: Any) -> str | None:
         wert = " ".join(str(w) for w in wert)
     text = " ".join(str(wert).split())
     return text or None
+
+
+def _aufgehoben(knoten: dict[str, Any]) -> bool | None:
+    """Falle 4: aufgehobene Termine.
+
+    Die Quelle fuehrt dafuer 'aufgehoben' UND 'abgesagt'. Sagt einer von
+    beiden ja, ist der Termin hin. Sagen beide nein, ist er es nicht.
+    Schweigen bleibt None - und wird vor jeder Fahrt beim Gericht
+    gegengeprueft.
+    """
+    werte = []
+    for alias in FELD_ALIASE["aufgehoben"]:
+        gefunden = {str(k).lower(): v for k, v in knoten.items()}.get(alias.lower())
+        gedeutet = _wahrheit(gefunden)
+        if gedeutet is not None:
+            werte.append(gedeutet)
+    if not werte:
+        return None
+    return any(werte)
+
+
+def _pfad_aus_kennung(knoten: dict[str, Any]) -> str | None:
+    """Baut den Pfad zur Detailseite aus Landkennung und Objektkennung.
+
+    Die Quelle fuehrt keine fertige Adresse, wohl aber beide Bestandteile:
+    'sachsen-anhalt' und '0006K0006-2024-dessau-rosslau'.
+    """
+    kennung = _text(_hole(knoten, "kennung"))
+    land = _text(_hole(knoten, "landkennung"))
+    if not kennung:
+        return None
+    # Kennungen enthalten Leerzeichen und Umlaute ("12 K 19-23-halberstadt",
+    # "...-dessau-rosslau") - beides muss maskiert werden.
+    teile = [quote(str(x), safe="") for x in ((land, kennung) if land else (kennung,)) if x]
+    return "/" + "/".join(teile)
 
 
 def _sammle_pdf(knoten: Any) -> list[str]:
