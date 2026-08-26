@@ -426,6 +426,44 @@ class TestDokumentart(unittest.TestCase):
         import gutachten
         self.assertEqual(gutachten.dokumentart(""), "unbekannt")
 
+    def test_die_vier_belegten_dateien(self) -> None:
+        """Gegen die fuenf Dateien, die tatsaechlich vorliegen. Zwei sind
+        Vollgutachten, zwei kurze Exposes, eines ein reines Bild."""
+        import gutachten
+        import konfig as konfig_modul
+        from pathlib import Path as _Pfad
+
+        k = konfig_modul.lade("config.toml")
+        ordner = _Pfad(__file__).with_name("exposes")
+        if not ordner.exists():
+            self.skipTest("Beispieldateien nicht vorhanden")
+        erwartet = {
+            "hameln_vollgutachten.pdf": "verkehrswertgutachten",
+            "plauen_3-K-25-24.pdf": "verkehrswertgutachten",
+            "altenburg_K-2-25.pdf": "expose",
+            "chemnitz_24-K-291-24.pdf": "expose",
+            "greiz_K-34-25.pdf": "unbekannt",      # reines Bild, keine Textebene
+        }
+        for name, art in erwartet.items():
+            datei = ordner / name
+            if not datei.exists():
+                continue
+            with self.subTest(datei=name):
+                text, _ = gutachten.pdf_text(datei, k)
+                self.assertEqual(gutachten.dokumentart(text), art)
+
+    def test_herkunft_folgt_der_dokumentart(self) -> None:
+        """Nur das Verkehrswertgutachten traegt die Herkunft 'gutachten'.
+        Ein Expose ist nicht schwaecher belegt als ein Expose - aber auch
+        nicht staerker."""
+        import anreicherung
+        from regeln import Herkunft
+        self.assertEqual(anreicherung.HERKUNFT_JE_ART["verkehrswertgutachten"],
+                         Herkunft.GUTACHTEN)
+        self.assertEqual(anreicherung.HERKUNFT_JE_ART["terminsbestimmung"],
+                         Herkunft.EXPOSE)
+        self.assertEqual(anreicherung.HERKUNFT_JE_ART["unbekannt"], Herkunft.EXPOSE)
+
 
 if __name__ == "__main__":
     unittest.main()

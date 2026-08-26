@@ -600,6 +600,14 @@ def _dokumentarten(ablage: Any) -> list[str]:
     teile = ["", "**Was in den Dateien steht:**", "", "| Art | Dateien |", "|---|---:|"]
     teile += [f"| {ARTNAMEN.get(str(z['art']), str(z['art']))} | {z['anzahl']} |"
               for z in zeilen]
+    ohne_text = ablage.wert(
+        "SELECT count(*) FROM dokument WHERE textebene = 0") or 0
+    if ohne_text:
+        teile += ["", f"**{ohne_text} Datei(en) haben keine Textebene** — reine Bilder. "
+                      "Die Suchmuster können darauf nicht greifen. Ohne eingeschaltetes "
+                      "Sprachmodell (`[llm] aktiv`) ist daraus nichts zu lesen; mit ihm "
+                      "wird das PDF an die Anthropic-API übertragen."]
+
     gutachten = sum(int(z["anzahl"]) for z in zeilen
                     if str(z["art"]) == "verkehrswertgutachten")
     if not gutachten:

@@ -204,6 +204,11 @@ CREATE TABLE IF NOT EXISTS dokument (
     quelle        TEXT NOT NULL DEFAULT '',
     erfasst_am    TEXT NOT NULL,
     sha256        TEXT,
+    -- Hat die Datei eine Textebene? Ein reines Bild-PDF laesst sich ohne
+    -- Sprachmodell nicht auswerten - das ist der haeufigste Grund fuer eine
+    -- Datei, aus der nichts kommt.
+    textebene     INTEGER,
+    seiten        INTEGER,
     UNIQUE (pfad)
 );
 
@@ -300,6 +305,8 @@ class Ablage:
         ("objekt", "gutachten_geholt_am", "TEXT"),
         ("objekt", "besichtigung_quelle", "INTEGER"),
         ("regelstand", "werte", "TEXT"),
+        ("dokument", "textebene", "INTEGER"),
+        ("dokument", "seiten", "INTEGER"),
     )
 
     def _nachruesten(self) -> None:
@@ -752,7 +759,8 @@ class Ablage:
     # -- Dokumente -----------------------------------------------------------
 
     def dokument_sichern(self, *, pfad: str, art: str, objekt_id: int | None = None,
-                         quelle: str = "", sha256: str = "") -> int:
+                         quelle: str = "", sha256: str = "",
+                         textebene: bool | None = None, seiten: int | None = None) -> int:
         """Legt ein Dokument an oder schreibt es fort.
 
         Leere Angaben ueberschreiben nichts: die Art steht oft erst fest,
@@ -761,8 +769,8 @@ class Ablage:
         """
         with self.schreiben() as verbindung:
             zeiger = verbindung.execute(
-                "INSERT INTO dokument (objekt_id, art, pfad, quelle, erfasst_am, sha256)"
-                " VALUES (?,?,?,?,?,?)"
+                "INSERT INTO dokument (objekt_id, art, pfad, quelle, erfasst_am, sha256,"
+                " textebene, seiten) VALUES (?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(pfad) DO UPDATE SET"
                 "   art = excluded.art,"
                 "   objekt_id = coalesce(excluded.objekt_id, dokument.objekt_id),"
@@ -770,8 +778,11 @@ class Ablage:
                 "                 ELSE excluded.quelle END,"
                 "   erfasst_am = excluded.erfasst_am,"
                 "   sha256 = CASE WHEN excluded.sha256 = '' THEN dokument.sha256"
-                "                 ELSE excluded.sha256 END",
-                (objekt_id, art, pfad, quelle, jetzt(), sha256),
+                "                 ELSE excluded.sha256 END,"
+                "   textebene = coalesce(excluded.textebene, dokument.textebene),"
+                "   seiten = coalesce(excluded.seiten, dokument.seiten)",
+                (objekt_id, art, pfad, quelle, jetzt(), sha256,
+                 None if textebene is None else int(textebene), seiten),
             )
         zeile = self.eine("SELECT id FROM dokument WHERE pfad = ?", pfad)
         return int(zeile["id"]) if zeile else int(zeiger.lastrowid)

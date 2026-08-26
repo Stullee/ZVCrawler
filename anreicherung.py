@@ -60,6 +60,20 @@ FELDABBILDUNG: dict[str, str] = {
 }
 
 
+#: Dokumentart -> Herkunft, die ein daraus gelesenes Feld traegt.
+#: Nur das Verkehrswertgutachten selbst traegt die Herkunft 'gutachten'.
+#: Eine Terminsbestimmung ist eine Bekanntmachung des Gerichts - was daraus
+#: kommt, ist nicht schwaecher belegt als ein Expose, aber auch nicht
+#: staerker. Ein PDF ohne Textebene traegt gar kein Kennzeichen; seine
+#: Felder stammen vom Modell und lassen sich gegen keinen Text pruefen.
+HERKUNFT_JE_ART: dict[str, Herkunft] = {
+    "verkehrswertgutachten": Herkunft.GUTACHTEN,
+    "terminsbestimmung": Herkunft.EXPOSE,
+    "expose": Herkunft.EXPOSE,
+    "unbekannt": Herkunft.EXPOSE,
+}
+
+
 @dataclass
 class Ergebnis:
     detailseiten: int = 0
@@ -253,7 +267,11 @@ class Anreicherung:
         ergebnis.arten[ausgewertet.art] = ergebnis.arten.get(ausgewertet.art, 0) + 1
         dokument_id = self.ablage.dokument_sichern(
             pfad=str(pfad), art=ausgewertet.art, objekt_id=objekt_id,
+            textebene=ausgewertet.hat_textebene, seiten=ausgewertet.seiten,
         )
+        if not ausgewertet.hat_textebene:
+            log.info("%s hat keine Textebene - ohne Sprachmodell ist daraus "
+                     "nichts zu lesen", pfad.name)
         if ausgewertet.art == "terminsbestimmung":
             log.info("%s ist die Terminsbestimmung, kein Gutachten - "
                      "Hausgeld und Miete stehen dort nicht", pfad.name)
@@ -265,12 +283,13 @@ class Anreicherung:
         if zeile is None:
             return False
 
+        herkunft = HERKUNFT_JE_ART.get(ausgewertet.art, Herkunft.EXPOSE)
         for quelle_feld, spalte in FELDABBILDUNG.items():
             eintrag = ausgewertet.felder.get(quelle_feld)
             if eintrag is None or not eintrag.traegt:
                 continue
             felder[spalte] = eintrag.wert
-            quellen[spalte] = Herkunft.GUTACHTEN.value
+            quellen[spalte] = herkunft.value
             self._feld_vermerken(objekt_id, eintrag, dokument_id)
             ergebnis.felder_uebernommen += 1
 
@@ -279,7 +298,7 @@ class Anreicherung:
         )
         if zustand:
             felder["zustandstext"] = zustand[:4000]
-            quellen["zustandstext"] = Herkunft.GUTACHTEN.value
+            quellen["zustandstext"] = herkunft.value
 
         if not felder:
             return False
