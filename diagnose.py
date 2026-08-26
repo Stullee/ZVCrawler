@@ -271,6 +271,19 @@ def _pruefe_ablage(bericht: Bericht, k: Any, ablage: Any) -> None:
         bericht.pruefe("Datenbank beschreibbar", "fehler", str(fehler)[:200],
                        "Ohne Schreibrecht kann kein Lauf etwas ablegen.")
 
+    # Was beim Start aufgeraeumt wurde. Eine stille Bereinigung waere eine
+    # Aenderung ohne Beleg - und die Zahlen erklaeren, warum der Bestand
+    # zwischen zwei Berichten schrumpft.
+    aufgeraeumt = getattr(ablage, "aufgeraeumt", {}) or {}
+    if aufgeraeumt:
+        bericht.pruefe(
+            "Beim Start aufgeraeumt", "warnung",
+            "; ".join(f"{was}: {wie_viele}" for was, wie_viele in sorted(aufgeraeumt.items())),
+            "Einmalig. Doppelte Zeilen aus frueheren Faessungen und Werte "
+            "ausserhalb der Plausibilitaetsgrenzen. Betroffene Objekte werden "
+            "beim naechsten Lauf neu gerechnet.",
+        )
+
     for name, pfadwert in (("Konfigurationsordner", k("ablage.konfig_dir", None)),
                            ("Berichte", k("ablage.berichte", None))):
         if not pfadwert:
