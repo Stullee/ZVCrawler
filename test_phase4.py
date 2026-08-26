@@ -1,0 +1,479 @@
+"""Phase 4: Dossiers, Aufgaben, Referenzwerte, Entscheidungen.
+
+Prueft die Punkte aus Paragraph 10 bis 12 des Projektauftrags.
+"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import date, timedelta
+from pathlib import Path
+
+import aufgaben
+import db
+import dossier
+import konfig
+import regeln
+import web
+from regeln import Herkunft, Objekt
+
+
+def lade() -> konfig.Konfig:
+    return konfig.lade("config.toml")
+
+
+class _Grundlage(unittest.TestCase):
+    """Eine Ablage mit einem vollstaendigen Objekt und einem Termin."""
+
+    def setUp(self) -> None:
+        self.k = lade()
+        self.verzeichnis = tempfile.TemporaryDirectory()
+        self.ablage = db.Ablage(Path(self.verzeichnis.name) / "t.sqlite3")
+        self.regelstand_id, _ = self.ablage.regelstand_sichern(self.k.regelstand())
+        self.heute = date(2026, 9, 1)
+        self.termin = self.heute + timedelta(days=20)
+        self.objekt_id = self._objekt_anlegen()
+
+    def tearDown(self) -> None:
+        self.ablage.schliessen()
+        self.verzeichnis.cleanup()
+
+    def _objekt_anlegen(self, **zusatz) -> int:
+        felder = {
+            "aktenzeichen": "24 K 291/24", "land": "sachsen", "ort": "Chemnitz",
+            "objektart": "Eigentumswohnung", "verkehrswert": 44000.0, "flaeche": 44.25,
+            "wohnungseigentum": True, "gericht": "AG Chemnitz", "denkmal": True,
+            "ist_miete": 2544.0, "einwohner": 247252,
+            "zustandstext": "Die Wohnung ist im Dachgeschoss gelegen und vermietet.",
+            "gutachtenzitat": "aktuelle netto Jahresmiete 2.544 € p.a.",
+        }
+        felder.update(zusatz)
+        quellen = {f: Herkunft.GUTACHTEN.value for f in felder
+                   if f not in ("aktenzeichen", "land")}
+        quellen["einwohner"] = Herkunft.AMTLICH.value
+        objekt_id, _ = self.ablage.objekt_sichern(felder, quellen)
+
+        objekt = Objekt(
+            aktenzeichen="24 K 291/24", land="sachsen", ort="Chemnitz",
+            objektart="Eigentumswohnung", verkehrswert=44000.0, flaeche=44.25,
+            wohnungseigentum=True, denkmal=True, ist_miete_jahr=2544.0,
+            einwohner=247252, hausgeld_monat=felder.get("hausgeld"),
+            quellen={f: Herkunft(v) for f, v in quellen.items()},
+        )
+        # Marktuntergrenze so, dass B.9a haelt - sonst waere das Objekt
+        # abgelehnt und erzeugte gar keine Aufgaben.
+        bewertung = regeln.bewerte(objekt, self.k, marktuntergrenze=5.50,
+                                   marktuntergrenze_belegt=True)
+        self.ablage.bewertung_sichern(objekt_id, bewertung, self.regelstand_id)
+        with self.ablage.schreiben() as verbindung:
+            verbindung.execute(
+                "INSERT OR IGNORE INTO termin (objekt_id, datum, gericht) VALUES (?,?,?)",
+                (objekt_id, self.termin.isoformat(), "AG Chemnitz"),
+            )
+        return objekt_id
+
+
+# ---------------------------------------------------------------------------
+#  Paragraph 11 - Aufgaben mit Fristen
+# ---------------------------------------------------------------------------
+
+
+class TestAufgabenFortschreibung(_Grundlage):
+    def test_aktualisieren_leitet_aufgaben_aus_terminen_ab(self) -> None:
+        anzahl = aufgaben.aktualisiere(self.k, self.ablage, heute=self.heute)
+        self.assertGreater(anzahl, 0)
+        titel = [z["titel"] for z in self.ablage.alle("SELECT titel FROM aufgabe")]
+        self.assertTrue(any(t.startswith("Amtsgericht anrufen") for t in titel))
+        self.assertTrue(any(t.startswith("Akteneinsicht") for t in titel))
+
+    def test_zweiter_lauf_verdoppelt_nichts(self) -> None:
+        aufgaben.aktualisiere(self.k, self.ablage, heute=self.heute)
+        vorher = self.ablage.wert("SELECT count(*) FROM aufgabe")
+        self.assertEqual(aufgaben.aktualisiere(self.k, self.ablage, heute=self.heute), 0)
+        self.assertEqual(self.ablage.wert("SELECT count(*) FROM aufgabe"), vorher)
+
+    def test_akteneinsicht_abhaken_erzeugt_die_folgeaufgabe(self) -> None:
+        """Paragraph 11: Akteneinsicht erledigt -> WEG-Protokolle anfordern, + 2 Tage."""
+        aufgaben.aktualisiere(self.k, self.ablage, heute=self.heute)
+        akte = self.ablage.eine(
+            "SELECT id FROM aufgabe WHERE titel LIKE 'Akteneinsicht%'")
+        self.assertIsNotNone(akte)
+
+        self.assertTrue(aufgaben.erledige(self.ablage, akte["id"], self.k, heute=self.heute))
+
+        weg = self.ablage.eine(
+            "SELECT * FROM aufgabe WHERE titel LIKE 'WEG-Protokolle%'")
+        self.assertIsNotNone(weg, "Die Folgeaufgabe fehlt.")
+        self.assertEqual(weg["faellig"], (self.heute + timedelta(days=2)).isoformat())
+
+    def test_abhaken_setzt_die_merkmale_am_objekt(self) -> None:
+        aufgaben.aktualisiere(self.k, self.ablage, heute=self.heute)
+        akte = self.ablage.eine("SELECT id FROM aufgabe WHERE titel LIKE 'Akteneinsicht%'")
+        aufgaben.erledige(self.ablage, akte["id"], self.k, heute=self.heute)
+
+        zeile = self.ablage.eine(
+            "SELECT gutachten_gelesen, akteneinsicht_am, quelle_je_feld"
+            "  FROM objekt WHERE id = ?", self.objekt_id)
+        self.assertTrue(zeile["gutachten_gelesen"])
+        self.assertEqual(zeile["akteneinsicht_am"], self.heute.isoformat())
+        self.assertEqual(json.loads(zeile["quelle_je_feld"])["gutachten_gelesen"],
+                         "handeintrag")
+
+    def test_gelesenes_gutachten_erzeugt_keine_neue_akteneinsicht(self) -> None:
+        aufgaben.aktualisiere(self.k, self.ablage, heute=self.heute)
+        akte = self.ablage.eine("SELECT id FROM aufgabe WHERE titel LIKE 'Akteneinsicht%'")
+        aufgaben.erledige(self.ablage, akte["id"], self.k, heute=self.heute)
+        aufgaben.aktualisiere(self.k, self.ablage, heute=self.heute)
+        offen = self.ablage.alle(
+            "SELECT id FROM aufgabe WHERE titel LIKE 'Akteneinsicht%' AND status = 'offen'")
+        self.assertEqual(offen, [])
+
+    def test_wieder_oeffnen(self) -> None:
+        aufgaben.aktualisiere(self.k, self.ablage, heute=self.heute)
+        eine = self.ablage.eine("SELECT id FROM aufgabe LIMIT 1")
+        aufgaben.erledige(self.ablage, eine["id"], self.k, heute=self.heute)
+        self.assertTrue(aufgaben.oeffne(self.ablage, eine["id"]))
+        zeile = self.ablage.eine("SELECT status, erledigt_am FROM aufgabe WHERE id = ?",
+                                 eine["id"])
+        self.assertEqual(zeile["status"], "offen")
+        self.assertIsNone(zeile["erledigt_am"])
+
+    def test_abgelehntes_objekt_erzeugt_keine_aufgaben(self) -> None:
+        """Bei rund 800 Terminen taeglich waere die Liste sonst unbrauchbar.
+        Eine Fahrt zum Amtsgericht rechtfertigt ein abgelehntes Objekt nicht."""
+        liste = aufgaben.erzeuge(
+            self.k, objekt={"aktenzeichen": "X 1/25", "ort": "Chemnitz"},
+            status="abgelehnt", termin=self.termin.isoformat(), heute=self.heute)
+        self.assertEqual(liste, [])
+
+    def test_unvollstaendiges_objekt_erzeugt_sehr_wohl_aufgaben(self) -> None:
+        """Eine Luecke ist kein Nein - und die Akteneinsicht schliesst sie."""
+        liste = aufgaben.erzeuge(
+            self.k, objekt={"aktenzeichen": "X 2/25", "ort": "Chemnitz"},
+            status="unvollstaendig", termin=self.termin.isoformat(), heute=self.heute)
+        self.assertTrue(any(a["titel"].startswith("Akteneinsicht") for a in liste))
+
+    def test_die_erlaubten_status_stehen_in_der_konfiguration(self) -> None:
+        erlaubt = self.k("aufgaben.nur_fuer_status")
+        self.assertIn("unvollstaendig", erlaubt)
+        self.assertNotIn("abgelehnt", erlaubt)
+
+    def test_unbekannte_aufgabe_stuerzt_nicht_ab(self) -> None:
+        self.assertFalse(aufgaben.erledige(self.ablage, 99999, self.k))
+        self.assertFalse(aufgaben.oeffne(self.ablage, 99999))
+
+
+# ---------------------------------------------------------------------------
+#  Paragraph 12 - Entscheidungen und Referenzwerte
+# ---------------------------------------------------------------------------
+
+
+class TestEntscheidungen(_Grundlage):
+    def test_entscheidung_wird_festgehalten(self) -> None:
+        self.ablage.entscheidung_sichern(
+            thema="B.1 Hausgeldgrenze", entscheidung="Bleibt Warnflagge",
+            begruendung="Die Regel lehnt sonst das ganze Segment ab.",
+            betroffene_regeln="B.1",
+        )
+        zeile = self.ablage.eine("SELECT * FROM entscheidung ORDER BY id DESC LIMIT 1")
+        self.assertEqual(zeile["thema"], "B.1 Hausgeldgrenze")
+        self.assertEqual(zeile["betroffene_regeln"], "B.1")
+        self.assertEqual(zeile["datum"], date.today().isoformat())
+
+    def test_entscheidungen_werden_nur_ergaenzt(self) -> None:
+        self.ablage.entscheidung_sichern(thema="B.1", entscheidung="erste")
+        self.ablage.entscheidung_sichern(thema="B.1", entscheidung="zweite")
+        self.assertEqual(self.ablage.wert("SELECT count(*) FROM entscheidung"), 2)
+
+
+class TestReferenzwerte(_Grundlage):
+    def test_belegter_wert_ist_als_solcher_erkennbar(self) -> None:
+        self.ablage.referenz_miete_sichern(
+            ort="Plauen", unterer_rand=4.20, quelle="Mietspiegel 2024",
+            stand="2024-01-01", ist_belegt=True)
+        self.assertEqual(self.ablage.marktuntergrenze("Plauen"), (4.20, True))
+
+    def test_angenommener_wert_bleibt_unbelegt(self) -> None:
+        self.ablage.referenz_miete_sichern(ort="Nirgendwo", unterer_rand=4.00,
+                                           quelle="Annahme", ist_belegt=False)
+        self.assertEqual(self.ablage.marktuntergrenze("Nirgendwo"), (4.00, False))
+
+    def test_erneutes_speichern_ersetzt_statt_zu_verdoppeln(self) -> None:
+        self.ablage.referenz_miete_sichern(ort="Plauen", unterer_rand=4.20, ist_belegt=False)
+        self.ablage.referenz_miete_sichern(ort="Plauen", unterer_rand=4.55, ist_belegt=True)
+        self.assertEqual(self.ablage.wert(
+            "SELECT count(*) FROM referenz_miete WHERE ort = 'Plauen'"), 1)
+        self.assertEqual(self.ablage.marktuntergrenze("Plauen"), (4.55, True))
+
+    def test_hausgeldreferenz(self) -> None:
+        self.ablage.referenz_hausgeld_sichern(
+            ort="Chemnitz", baujahr_klasse="vor 1949", eur_je_qm=4.27,
+            quelle="Verwalterauskunft", ist_belegt=True)
+        zeile = self.ablage.eine("SELECT * FROM referenz_hausgeld WHERE ort = 'Chemnitz'")
+        self.assertEqual(zeile["eur_je_qm"], 4.27)
+        self.assertTrue(zeile["ist_belegt"])
+
+
+class TestHandeintrag(_Grundlage):
+    """Hausgeld, Abteilung II und die Protokolle kommen aus keinem Kanal."""
+
+    def test_merkmal_setzen_vermerkt_die_herkunft(self) -> None:
+        self.ablage.objekt_merkmal(self.objekt_id, "hausgeld", 178.50)
+        zeile = self.ablage.eine(
+            "SELECT hausgeld, quelle_je_feld FROM objekt WHERE id = ?", self.objekt_id)
+        self.assertEqual(zeile["hausgeld"], 178.50)
+        self.assertEqual(json.loads(zeile["quelle_je_feld"])["hausgeld"], "handeintrag")
+
+    def test_leeren_entfernt_auch_die_herkunft(self) -> None:
+        self.ablage.objekt_merkmal(self.objekt_id, "hausgeld", 178.50)
+        self.ablage.objekt_merkmal(self.objekt_id, "hausgeld", None)
+        zeile = self.ablage.eine(
+            "SELECT hausgeld, quelle_je_feld FROM objekt WHERE id = ?", self.objekt_id)
+        self.assertIsNone(zeile["hausgeld"])
+        self.assertNotIn("hausgeld", json.loads(zeile["quelle_je_feld"]))
+
+    def test_gesperrte_felder_lassen_sich_nicht_von_hand_setzen(self) -> None:
+        """Der Verkehrswert kommt aus dem Kanal, nicht aus der Tastatur."""
+        for feld in ("verkehrswert", "flaeche", "einwohner"):
+            with self.subTest(feld=feld):
+                with self.assertRaises(ValueError):
+                    self.ablage.objekt_merkmal(self.objekt_id, feld, 1)
+
+    def test_hausgeld_veraendert_die_rechnung(self) -> None:
+        """Vier von vier Gutachteneinsichten haben ein Objekt verschlechtert."""
+        vorher = self.ablage.eine(
+            "SELECT b, rendite, traegt_nicht FROM bewertung WHERE objekt_id = ?"
+            " ORDER BY id DESC LIMIT 1", self.objekt_id)
+        self.assertTrue(vorher["traegt_nicht"])
+
+        self.ablage.objekt_merkmal(self.objekt_id, "hausgeld", 178.50)
+        web.neu_bewerten(self.k, self.ablage, self.objekt_id)
+
+        nachher = self.ablage.eine(
+            "SELECT b, b_gerechnet, rendite, traegt_nicht FROM bewertung"
+            " WHERE objekt_id = ? ORDER BY id DESC LIMIT 1", self.objekt_id)
+        self.assertFalse(nachher["traegt_nicht"], "Der Stempel muss jetzt tragen.")
+        self.assertIsNotNone(nachher["b_gerechnet"])
+        self.assertGreater(nachher["b"], vorher["b"])
+        self.assertLess(nachher["rendite"], vorher["rendite"])
+
+
+# ---------------------------------------------------------------------------
+#  Paragraph 10 - Dossier
+# ---------------------------------------------------------------------------
+
+
+class _NachgebautesModell:
+    """Ein Modell, das eine vorgegebene Antwort liefert - ohne Netz."""
+
+    def __init__(self, daten: dict) -> None:
+        self.daten = daten
+        self.verfuegbar = True
+
+    def grund_der_nichtverfuegbarkeit(self) -> None:
+        return None
+
+    def frage_struktur(self, **_: object):
+        from llm import Antwort
+        return Antwort(daten=self.daten, text="", modell="probe", stop_reason="end_turn")
+
+
+class TestFliesstext(_Grundlage):
+    """Nichts hinzuerfinden - jede Aussage auf ein Feld oder ein Zitat."""
+
+    FELDER = {"hausgeld": None, "ist_miete": 2544.0, "verkehrswert": 44000.0}
+    ZITATE = {"Gutachten": "Die Wohnung ist im Dachgeschoss gelegen und vermietet."}
+
+    def _lauf(self, daten: dict) -> dossier.Fliesstext:
+        return dossier.fliesstext(self.k, _NachgebautesModell(daten),
+                                  felder=self.FELDER, zitate=self.ZITATE)
+
+    def test_beleg_auf_ein_feld_wird_uebernommen(self) -> None:
+        ergebnis = self._lauf({"risiken": [
+            {"aussage": "Das Hausgeld ist nicht belegt.",
+             "beleg_art": "feld", "beleg": "hausgeld"}], "einordnung": []})
+        self.assertEqual(len(ergebnis.risiken), 1)
+        self.assertIn("Feld hausgeld", ergebnis.risiken[0][1])
+
+    def test_woertliches_zitat_wird_uebernommen(self) -> None:
+        ergebnis = self._lauf({"risiken": [
+            {"aussage": "Die Einheit ist vermietet.", "beleg_art": "zitat",
+             "beleg": "im Dachgeschoss gelegen und vermietet"}], "einordnung": []})
+        self.assertEqual(len(ergebnis.risiken), 1)
+
+    def test_erfundenes_feld_wird_verworfen(self) -> None:
+        ergebnis = self._lauf({"risiken": [
+            {"aussage": "Der Aufzug fehlt.", "beleg_art": "feld",
+             "beleg": "aufzug"}], "einordnung": []})
+        self.assertEqual(ergebnis.risiken, [])
+        self.assertEqual(len(ergebnis.verworfen), 1)
+
+    def test_erfundenes_zitat_wird_verworfen(self) -> None:
+        ergebnis = self._lauf({"risiken": [
+            {"aussage": "Es gibt Feuchteschaeden.", "beleg_art": "zitat",
+             "beleg": "erhebliche Feuchteschaeden im Keller"}], "einordnung": []})
+        self.assertEqual(ergebnis.risiken, [])
+        self.assertIn("nicht auffindbar", ergebnis.verworfen[0])
+
+    def test_aussage_ohne_beleg_wird_verworfen(self) -> None:
+        ergebnis = self._lauf({"risiken": [
+            {"aussage": "Das Objekt ist riskant.", "beleg_art": "feld",
+             "beleg": ""}], "einordnung": []})
+        self.assertEqual(ergebnis.risiken, [])
+
+    def test_ohne_modell_bleibt_es_leer(self) -> None:
+        ergebnis = dossier.fliesstext(self.k, None, felder=self.FELDER, zitate=self.ZITATE)
+        self.assertTrue(ergebnis.leer)
+        self.assertTrue(ergebnis.hinweise)
+
+
+class TestDossierAblage(_Grundlage):
+    def test_dateiname_ist_wiederfindbar(self) -> None:
+        self.assertEqual(dossier.dateiname("24 K 291/24", "Chemnitz"),
+                         "24-K-291-24-Chemnitz.md")
+        self.assertEqual(dossier.dateiname("K 2/25", "Köthen"), "K-2-25-Koethen.md")
+
+    def test_schreiben_legt_datei_und_dokument_an(self) -> None:
+        ziel = Path(self.verzeichnis.name) / "berichte"
+        pfad = dossier.schreibe(self.k, self.ablage, self.objekt_id, None, ziel=ziel)
+        self.assertTrue(pfad.exists())
+        self.assertIn("Terminsdossier", pfad.read_text(encoding="utf-8"))
+
+        zeile = self.ablage.eine("SELECT * FROM dokument WHERE pfad = ?", str(pfad))
+        self.assertIsNotNone(zeile)
+        self.assertEqual(zeile["art"], "dossier")
+        self.assertEqual(len(zeile["sha256"]), 64)
+
+    def test_zweites_schreiben_verdoppelt_den_eintrag_nicht(self) -> None:
+        ziel = Path(self.verzeichnis.name) / "berichte"
+        dossier.schreibe(self.k, self.ablage, self.objekt_id, None, ziel=ziel)
+        dossier.schreibe(self.k, self.ablage, self.objekt_id, None, ziel=ziel)
+        self.assertEqual(self.ablage.wert("SELECT count(*) FROM dokument"), 1)
+
+
+class TestGebotsstaffel(_Grundlage):
+    """Paragraph 10, Abschnitt 4: Gebotshoehen mal Mietansatz."""
+
+    def test_staffel_spannt_beide_achsen(self) -> None:
+        text = dossier.erzeuge(self.k, self.ablage, self.objekt_id)
+        staffel = text.split("### Gebotsstaffel")[1].split("## 5 ·")[0]
+        self.assertIn("Rendite je Gebot und Mietansatz", staffel)
+        for ansatz in ("3,50", "5,00", "6,00"):
+            self.assertIn(ansatz, staffel)
+
+    def test_belegter_mietansatz_ist_gekennzeichnet(self) -> None:
+        text = dossier.erzeuge(self.k, self.ablage, self.objekt_id)
+        staffel = text.split("### Gebotsstaffel")[1].split("## 5 ·")[0]
+        self.assertIn("•", staffel)
+        self.assertIn("belegten", staffel)
+
+    def test_ohne_flaeche_keine_renditestaffel(self) -> None:
+        """Ohne Flaeche laesst sich der Mietansatz nicht umrechnen -
+        dann wird nicht geschaetzt, sondern gesagt, dass es nicht geht."""
+        self.ablage.verbindung.execute(
+            "UPDATE objekt SET flaeche = NULL WHERE id = ?", (self.objekt_id,))
+        self.ablage.verbindung.commit()
+        text = dossier.erzeuge(self.k, self.ablage, self.objekt_id)
+        self.assertIn("Ohne Wohnfläche keine Renditestaffel", text)
+
+    def test_kassengrenze_wird_markiert(self) -> None:
+        text = dossier.erzeuge(self.k, self.ablage, self.objekt_id)
+        staffel = text.split("### Gebotsstaffel")[1].split("## 5 ·")[0]
+        self.assertIn("**nein**", staffel, "Ein Gebot muss die Kasse reißen.")
+
+
+# ---------------------------------------------------------------------------
+#  Die Bedienung
+# ---------------------------------------------------------------------------
+
+
+class TestWebFormulare(_Grundlage):
+    """Die POST-Wege der Oberflaeche, gegen einen echten Server."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        aufgaben.aktualisiere(self.k, self.ablage, heute=self.heute)
+        self.server = web.starte(self.k, self.ablage, port=0)
+        self.basis = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        super().tearDown()
+
+    def _post(self, pfad: str, daten: dict[str, str] | None = None,
+              kopf: dict[str, str] | None = None) -> tuple[int, str]:
+        anfrage = urllib.request.Request(
+            f"{self.basis}/{pfad.lstrip('/')}",
+            data=urllib.parse.urlencode(daten or {}).encode("utf-8"),
+            method="POST", headers=kopf or {},
+        )
+        class _OhneUmleitung(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *_: object) -> None:
+                return None
+        oeffner = urllib.request.build_opener(_OhneUmleitung)
+        try:
+            with oeffner.open(anfrage, timeout=10) as antwort:
+                return antwort.status, antwort.headers.get("Location", "")
+        except urllib.error.HTTPError as fehler:
+            return fehler.code, fehler.headers.get("Location", "")
+
+    def test_aufgabe_erledigen(self) -> None:
+        akte = self.ablage.eine("SELECT id FROM aufgabe WHERE titel LIKE 'Akteneinsicht%'")
+        code, ziel = self._post(f"aufgabe/{akte['id']}/erledigt")
+        self.assertEqual(code, 303)
+        self.assertEqual(ziel, "/aufgaben")
+        zeile = self.ablage.eine("SELECT status FROM aufgabe WHERE id = ?", akte["id"])
+        self.assertEqual(zeile["status"], "erledigt")
+
+    def test_entscheidung_erfassen(self) -> None:
+        code, _ = self._post("entscheidung", {
+            "thema": "B.1", "entscheidung": "Warnflagge belassen",
+            "begruendung": "Sonst faellt das ganze Segment weg.",
+            "betroffene_regeln": "B.1"})
+        self.assertEqual(code, 303)
+        self.assertEqual(self.ablage.wert("SELECT count(*) FROM entscheidung"), 1)
+
+    def test_entscheidung_ohne_thema_wird_abgewiesen(self) -> None:
+        self._post("entscheidung", {"thema": "", "entscheidung": "x"})
+        self.assertEqual(self.ablage.wert("SELECT count(*) FROM entscheidung"), 0)
+
+    def test_referenzwert_mit_komma(self) -> None:
+        """Deutsche Schreibweise muss durchgehen."""
+        code, _ = self._post("referenzwert/miete", {
+            "ort": "Plauen", "unterer_rand": "4,20", "quelle": "Mietspiegel",
+            "ist_belegt": "ja"})
+        self.assertEqual(code, 303)
+        self.assertEqual(self.ablage.marktuntergrenze("Plauen"), (4.20, True))
+
+    def test_merkmal_eintragen_rechnet_neu(self) -> None:
+        code, ziel = self._post(f"objekt/{self.objekt_id}/merkmal",
+                                {"hausgeld": "178,50", "abgeschlossen": "ja"})
+        self.assertEqual(code, 303)
+        self.assertEqual(ziel, f"/objekt/{self.objekt_id}")
+        zeile = self.ablage.eine("SELECT hausgeld, abgeschlossen FROM objekt WHERE id = ?",
+                                 self.objekt_id)
+        self.assertEqual(zeile["hausgeld"], 178.50)
+        self.assertTrue(zeile["abgeschlossen"])
+        self.assertEqual(self.ablage.wert(
+            "SELECT count(*) FROM bewertung WHERE objekt_id = ?", self.objekt_id), 2)
+
+    def test_umleitung_beachtet_den_ingress_praefix(self) -> None:
+        praefix = "/api/hassio_ingress/abc123"
+        code, ziel = self._post(f"{praefix}/aufgaben/aktualisieren",
+                                kopf={"X-Ingress-Path": praefix})
+        self.assertEqual(code, 303)
+        self.assertEqual(ziel, f"{praefix}/aufgaben")
+
+    def test_unbekannter_weg_ist_404(self) -> None:
+        self.assertEqual(self._post("gibtsnicht")[0], 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

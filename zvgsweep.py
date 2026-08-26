@@ -292,6 +292,13 @@ class Sweep:
                     ergebnis.gesichtet += 1
                     self._verarbeite(eintrag, regelstand_id, ergebnis)
 
+            # Fristen fortschreiben: eine Akteneinsicht entsteht, sobald der
+            # Termin naeher als 30 Tage ist - das haengt am Kalender, nicht
+            # daran, ob das Objekt heute neu gesichtet wurde.
+            neue_aufgaben = aufgaben_modul.aktualisiere(self.k, self.ablage)
+            if neue_aufgaben:
+                log.info("%d neue Aufgabe(n) aus den Terminen abgeleitet", neue_aufgaben)
+
             ergebnis.dauer = time.monotonic() - beginn
             self.ablage.lauf_beenden(
                 lauf_id, status="fertig", gesichtet=ergebnis.gesichtet, neu=ergebnis.neu,

@@ -67,6 +67,8 @@ CREATE TABLE IF NOT EXISTS objekt (
 
     weg_protokolle_eingesehen INTEGER,
     ruecklage_eingesehen INTEGER,
+    gutachten_gelesen INTEGER,
+    akteneinsicht_am TEXT,
     aufgehoben    INTEGER,
     einwohner     INTEGER,
 
@@ -236,7 +238,27 @@ class Ablage:
         self.verbindung = sqlite3.connect(str(self.pfad), check_same_thread=False)
         self.verbindung.row_factory = sqlite3.Row
         self.verbindung.executescript(SCHEMA)
+        self._nachruesten()
         self.verbindung.commit()
+
+    #: Spalten, die spaeter dazugekommen sind. CREATE TABLE IF NOT EXISTS
+    #: ruehrt eine vorhandene Tabelle nicht an - deshalb hier nachziehen.
+    NACHZURUESTEN: tuple[tuple[str, str, str], ...] = (
+        ("objekt", "gutachten_gelesen", "INTEGER"),
+        ("objekt", "akteneinsicht_am", "TEXT"),
+    )
+
+    def _nachruesten(self) -> None:
+        """Ergaenzt fehlende Spalten in einer aelteren Datenbank."""
+        for tabelle, spalte, typ in self.NACHZURUESTEN:
+            vorhanden = {
+                zeile["name"]
+                for zeile in self.verbindung.execute(f"PRAGMA table_info({tabelle})")
+            }
+            if spalte not in vorhanden:
+                self.verbindung.execute(
+                    f"ALTER TABLE {tabelle} ADD COLUMN {spalte} {typ}"
+                )
 
     def schliessen(self) -> None:
         self.verbindung.close()
@@ -425,6 +447,117 @@ class Ablage:
 
     def letzter_lauf(self) -> sqlite3.Row | None:
         return self.eine("SELECT * FROM lauf ORDER BY id DESC LIMIT 1")
+
+    # -- Entscheidungen (Paragraph 12) --------------------------------------
+
+    def entscheidung_sichern(
+        self, *, thema: str, entscheidung: str, begruendung: str = "",
+        betroffene_regeln: str = "", datum: str | None = None,
+    ) -> int:
+        """Haelt eine Entscheidung des Nutzers fest.
+
+        Entscheidungen sind der Ort, an dem ein Vorbehalt aufgeloest wird -
+        etwa B.1. Sie werden nie ueberschrieben, nur ergaenzt.
+        """
+        with self.schreiben() as verbindung:
+            zeiger = verbindung.execute(
+                "INSERT INTO entscheidung (datum, thema, entscheidung, begruendung,"
+                " betroffene_regeln) VALUES (?,?,?,?,?)",
+                (datum or date.today().isoformat(), thema.strip(),
+                 entscheidung.strip(), begruendung.strip(), betroffene_regeln.strip()),
+            )
+        return int(zeiger.lastrowid)
+
+    # -- Referenzwerte -------------------------------------------------------
+
+    def referenz_miete_sichern(
+        self, *, ort: str, objektklasse: str = "", unterer_rand: float | None = None,
+        median: float | None = None, oberer_rand: float | None = None,
+        quelle: str = "", stand: str = "", ist_belegt: bool = False, plz: str = "",
+    ) -> int:
+        """Legt einen Mietreferenzwert an oder ersetzt ihn.
+
+        ist_belegt trennt gemessene von angenommenen Werten. Ohne diese
+        Trennung wird aus einer Schaetzung nach drei Wochen ein Fakt.
+        """
+        with self.schreiben() as verbindung:
+            zeiger = verbindung.execute(
+                "INSERT INTO referenz_miete (plz, ort, objektklasse, unterer_rand,"
+                " median, oberer_rand, stand, quelle, ist_belegt)"
+                " VALUES (?,?,?,?,?,?,?,?,?)"
+                " ON CONFLICT(ort, objektklasse) DO UPDATE SET"
+                "   plz = excluded.plz, unterer_rand = excluded.unterer_rand,"
+                "   median = excluded.median, oberer_rand = excluded.oberer_rand,"
+                "   stand = excluded.stand, quelle = excluded.quelle,"
+                "   ist_belegt = excluded.ist_belegt",
+                (plz.strip(), ort.strip(), objektklasse.strip(), unterer_rand, median,
+                 oberer_rand, stand.strip(), quelle.strip(), 1 if ist_belegt else 0),
+            )
+        return int(zeiger.lastrowid)
+
+    def referenz_hausgeld_sichern(
+        self, *, ort: str, baujahr_klasse: str = "", eur_je_qm: float | None = None,
+        flaeche: float | None = None, quelle: str = "", stand: str = "",
+        ist_belegt: bool = False,
+    ) -> int:
+        with self.schreiben() as verbindung:
+            zeiger = verbindung.execute(
+                "INSERT INTO referenz_hausgeld (ort, baujahr_klasse, eur_je_qm, flaeche,"
+                " quelle, stand, ist_belegt) VALUES (?,?,?,?,?,?,?)"
+                " ON CONFLICT(ort, baujahr_klasse) DO UPDATE SET"
+                "   eur_je_qm = excluded.eur_je_qm, flaeche = excluded.flaeche,"
+                "   quelle = excluded.quelle, stand = excluded.stand,"
+                "   ist_belegt = excluded.ist_belegt",
+                (ort.strip(), baujahr_klasse.strip(), eur_je_qm, flaeche,
+                 quelle.strip(), stand.strip(), 1 if ist_belegt else 0),
+            )
+        return int(zeiger.lastrowid)
+
+    # -- Dokumente -----------------------------------------------------------
+
+    def dokument_sichern(self, *, pfad: str, art: str, objekt_id: int | None = None,
+                         quelle: str = "", sha256: str = "") -> int:
+        with self.schreiben() as verbindung:
+            zeiger = verbindung.execute(
+                "INSERT INTO dokument (objekt_id, art, pfad, quelle, erfasst_am, sha256)"
+                " VALUES (?,?,?,?,?,?)"
+                " ON CONFLICT(pfad) DO UPDATE SET"
+                "   art = excluded.art, quelle = excluded.quelle,"
+                "   erfasst_am = excluded.erfasst_am, sha256 = excluded.sha256",
+                (objekt_id, art, pfad, quelle, jetzt(), sha256),
+            )
+        return int(zeiger.lastrowid)
+
+    # -- Objektmerkmale, die der Nutzer von Hand setzt -----------------------
+
+    def objekt_merkmal(self, objekt_id: int, feld: str, wert: Any,
+                       herkunft: str = "handeintrag") -> None:
+        """Setzt ein einzelnes Objektfeld von Hand und vermerkt die Herkunft.
+
+        Nur fuer die Felder, die aus der Akteneinsicht stammen - dafuer gibt
+        es keinen Kanal ausser dem Nutzer.
+        """
+        erlaubt = {
+            "hausgeld", "ist_miete", "abt_ii", "energieklasse", "abgeschlossen",
+            "weg_protokolle_eingesehen", "ruecklage_eingesehen",
+            "gutachten_gelesen", "akteneinsicht_am", "instandhaltungsstau",
+        }
+        if feld not in erlaubt:
+            raise ValueError(f"Feld {feld!r} darf nicht von Hand gesetzt werden.")
+        zeile = self.eine("SELECT quelle_je_feld FROM objekt WHERE id = ?", objekt_id)
+        if zeile is None:
+            raise ValueError(f"Kein Objekt mit der Nummer {objekt_id}.")
+        quellen = json.loads(zeile["quelle_je_feld"] or "{}")
+        if wert is None:
+            quellen.pop(feld, None)
+        else:
+            quellen[feld] = herkunft
+        with self.schreiben() as verbindung:
+            verbindung.execute(
+                f"UPDATE objekt SET {feld} = ?, quelle_je_feld = ?, gesehen_am = ?"
+                " WHERE id = ?",
+                (_flach(wert), json.dumps(quellen, ensure_ascii=False), jetzt(), objekt_id),
+            )
 
 
 def _flach(wert: Any) -> Any:

@@ -19,9 +19,13 @@ verfuegbar, bleiben diese Abschnitte bei den belegten Tatsachen.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import re
+from dataclasses import dataclass, field
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 from db import Ablage
@@ -108,6 +112,17 @@ def erzeuge(k: Konfig, ablage: Ablage, objekt_id: int, modell: Any = None) -> st
     aufgaben = ablage.alle(
         "SELECT * FROM aufgabe WHERE objekt_id = ? AND status = 'offen'"
         " ORDER BY faellig", objekt_id
+    )
+
+    # Fliesstexte vom Modell - gespeist ausschliesslich aus Feldern und
+    # woertlichen Zitaten. Ohne Modell bleibt das Dossier bei den Tatsachen.
+    texte = fliesstext(
+        k, modell,
+        felder=_felder_fuer_das_modell(z, quellen, kaskade, fehlend),
+        zitate={name: wert for name, wert in (
+            ("Gutachtenzitat", z["gutachtenzitat"]),
+            ("Zustandstext", z["zustandstext"]),
+        ) if wert},
     )
 
     teile: list[str] = []
@@ -285,6 +300,13 @@ def erzeuge(k: Konfig, ablage: Ablage, objekt_id: int, modell: Any = None) -> st
         t("  Gesamtinvestition.")
         t("- **Rendite**: die Zielrendite begrenzt den Kaufpreis, bevor die Kasse es tut.")
     t("")
+    if texte.einordnung:
+        t("### Einordnung")
+        t("")
+        for aussage, beleg in texte.einordnung:
+            t(f"- {aussage}  ")
+            t(f"  <sub>Beleg: {beleg}</sub>")
+        t("")
 
     # ---- 6  K.-o.-Prüfung --------------------------------------------------
     t("## 6 · K.-o.-Prüfung B.1 bis B.10")
@@ -380,8 +402,24 @@ def erzeuge(k: Konfig, ablage: Ablage, objekt_id: int, modell: Any = None) -> st
     # ---- 11  Risiken -------------------------------------------------------
     t("## 11 · Risiken")
     t("")
-    for warnung in warnungen:
-        t(f"- {warnung}")
+    if warnungen:
+        t("### Aus der Rechnung")
+        t("")
+        for warnung in warnungen:
+            t(f"- {warnung}")
+        t("")
+    if texte.risiken:
+        t("### Aus den Unterlagen")
+        t("")
+        t("Jede Aussage ist auf ein Feld oder ein wörtliches Zitat zurückgeführt.")
+        t("")
+        for aussage, beleg in texte.risiken:
+            t(f"- {aussage}  ")
+            t(f"  <sub>Beleg: {beleg}</sub>")
+        t("")
+    for hinweis in texte.hinweise:
+        t(f"> _{hinweis}_")
+        t("")
     if z["zustandstext"] or z["gutachtenzitat"]:
         t("")
         t("### Wörtlich aus dem Gutachten")
@@ -390,7 +428,7 @@ def erzeuge(k: Konfig, ablage: Ablage, objekt_id: int, modell: Any = None) -> st
             if text:
                 t(f"> {str(text)[:1500]}")
                 t("")
-    if not warnungen and not z["zustandstext"]:
+    if not warnungen and not texte.risiken and not z["zustandstext"]:
         t("_Keine Risiken erfasst. Das heißt nicht, dass keine bestehen —")
         t("es heißt, dass das Gutachten noch nicht gelesen wurde._")
     t("")
@@ -430,6 +468,197 @@ def erzeuge(k: Konfig, ablage: Ablage, objekt_id: int, modell: Any = None) -> st
     return "\n".join(teile)
 
 
+# ---------------------------------------------------------------------------
+#  Fliesstexte vom Sprachmodell (Paragraph 10)
+#
+#  Gespeist ausschliesslich aus Datenbankfeldern und woertlichen
+#  Gutachtenzitaten. NICHTS hinzuerfinden - jede Aussage muss auf ein Feld
+#  oder ein Zitat zurueckfuehrbar sein. Was sich nicht zurueckfuehren
+#  laesst, wird verworfen, nicht abgeschwaecht.
+# ---------------------------------------------------------------------------
+
+SYSTEM_FLIESSTEXT = """Du formulierst Risikohinweise und Einordnungen fuer das \
+Terminsdossier einer Zwangsversteigerung.
+
+Diese Regeln sind bindend:
+
+1. ERFINDE NICHTS. Du darfst ausschliesslich das verwenden, was dir unten
+   als Feld oder als woertliches Zitat gegeben wird. Kein Allgemeinwissen
+   ueber Immobilien, keine Marktlage, keine Erfahrungswerte, keine
+   Vermutungen ueber das, was ueblicherweise der Fall ist.
+2. JEDE AUSSAGE BRAUCHT EINEN BELEG. Zu jeder Aussage gibst du an, worauf
+   sie sich stuetzt: entweder den Namen eines der gegebenen Felder
+   (beleg_art "feld") oder ein WOERTLICHES, unveraendertes Zitat aus dem
+   gegebenen Gutachtentext (beleg_art "zitat"). Eine Aussage ohne
+   ueberpruefbaren Beleg wird verworfen.
+3. EINE FEHLENDE ANGABE IST EIN RISIKO, KEIN MANGEL DES OBJEKTS. Steht ein
+   Feld auf null, sag was es bedeutet, dass es fehlt - nicht, wie es
+   vermutlich aussieht.
+4. KEINE EMPFEHLUNG. Schreibe nicht, ob geboten werden soll, ob der Preis
+   guenstig ist oder ob sich das lohnt. Diese Anwendung entscheidet nichts.
+5. Schreibe auf Deutsch, sachlich, in ganzen Saetzen. Ein bis zwei Saetze je
+   Aussage."""
+
+SCHEMA_FLIESSTEXT: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        abschnitt: {
+            "type": "array",
+            "description": beschreibung,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "aussage": {"type": "string"},
+                    "beleg_art": {"type": "string", "enum": ["feld", "zitat"]},
+                    "beleg": {
+                        "type": "string",
+                        "description": "Feldname aus der Liste ODER woertliches "
+                                       "Zitat aus dem Gutachtentext.",
+                    },
+                },
+                "required": ["aussage", "beleg_art", "beleg"],
+                "additionalProperties": False,
+            },
+        }
+        for abschnitt, beschreibung in (
+            ("risiken", "Was an diesem Objekt schiefgehen kann, hoechstens acht Punkte."),
+            ("einordnung", "Was die gerechneten Zahlen bedeuten, hoechstens vier Punkte. "
+                           "Keine Empfehlung."),
+        )
+    },
+    "required": ["risiken", "einordnung"],
+    "additionalProperties": False,
+}
+
+
+@dataclass
+class Fliesstext:
+    """Vom Modell erzeugte Aussagen samt ihrer Belege."""
+
+    risiken: list[tuple[str, str]] = field(default_factory=list)
+    einordnung: list[tuple[str, str]] = field(default_factory=list)
+    verworfen: list[str] = field(default_factory=list)
+    hinweise: list[str] = field(default_factory=list)
+
+    @property
+    def leer(self) -> bool:
+        return not self.risiken and not self.einordnung
+
+
+def fliesstext(
+    k: Konfig, modell: Any, *, felder: dict[str, Any], zitate: dict[str, str]
+) -> Fliesstext:
+    """Holt Risiken und Einordnung vom Modell und prueft jeden Beleg.
+
+    Nicht belegte Aussagen werden verworfen. Ist kein Modell verfuegbar,
+    kommt ein leeres Ergebnis zurueck - das Dossier bleibt dann bei den
+    belegten Tatsachen.
+    """
+    from gutachten import _zitat_gefunden
+    from llm import LLMFehler, text_block
+
+    ergebnis = Fliesstext()
+    if modell is None or not modell.verfuegbar:
+        grund = modell.grund_der_nichtverfuegbarkeit() if modell else \
+            "Kein Sprachmodell uebergeben."
+        ergebnis.hinweise.append(f"Keine Fliesstexte erzeugt: {grund}")
+        return ergebnis
+
+    feldliste = "\n".join(
+        f"  {name} = {'null' if wert is None else wert!r}" for name, wert in felder.items()
+    )
+    zitatliste = "\n\n".join(f"[{name}]\n{text}" for name, text in zitate.items() if text)
+
+    inhalt = [text_block(
+        "Gegebene Felder (mehr gibt es nicht):\n"
+        f"{feldliste}\n\n"
+        "Woertlicher Gutachtentext:\n"
+        f"{zitatliste or '(kein Gutachtentext vorhanden)'}\n\n"
+        "Formuliere daraus Risiken und Einordnung. Was hier nicht steht, "
+        "gibt es fuer dich nicht."
+    )]
+
+    try:
+        antwort = modell.frage_struktur(
+            system=SYSTEM_FLIESSTEXT, inhalt=inhalt, schema=SCHEMA_FLIESSTEXT,
+            aufwand=str(k("llm.aufwand_fliesstext")),
+        )
+    except LLMFehler as fehler:
+        ergebnis.hinweise.append(f"Modellaufruf gescheitert: {fehler}")
+        return ergebnis
+
+    ergebnis.hinweise.extend(antwort.hinweise)
+    if not antwort.daten:
+        ergebnis.hinweise.append("Das Modell hat keine verwertbare Antwort geliefert.")
+        return ergebnis
+
+    schwelle = float(k("gutachten.zitat_mindestaehnlichkeit", 0.90))
+    gesamttext = "\n".join(zitate.values())
+
+    for abschnitt in ("risiken", "einordnung"):
+        for eintrag in antwort.daten.get(abschnitt) or []:
+            if not isinstance(eintrag, dict):
+                continue
+            aussage = str(eintrag.get("aussage") or "").strip()
+            art = str(eintrag.get("beleg_art") or "")
+            beleg = str(eintrag.get("beleg") or "").strip()
+            if not aussage or not beleg:
+                ergebnis.verworfen.append(f"Aussage ohne Beleg: {aussage[:70]!r}")
+                continue
+
+            if art == "feld":
+                if beleg not in felder:
+                    ergebnis.verworfen.append(
+                        f"Beleg nennt ein Feld, das es nicht gibt ({beleg!r}): {aussage[:60]!r}"
+                    )
+                    continue
+                belegtext = f"Feld {beleg}"
+            else:
+                if not _zitat_gefunden(beleg, gesamttext, schwelle):
+                    ergebnis.verworfen.append(
+                        f"Zitat im Gutachtentext nicht auffindbar ({beleg[:60]!r})"
+                    )
+                    continue
+                belegtext = f"\u201e{beleg.strip()}\u201c"
+
+            getattr(ergebnis, abschnitt).append((aussage, belegtext))
+
+    if ergebnis.verworfen:
+        ergebnis.hinweise.append(
+            f"{len(ergebnis.verworfen)} Aussage(n) verworfen, weil der Beleg nicht traegt."
+        )
+    return ergebnis
+
+
+def _felder_fuer_das_modell(z: Any, quellen: dict[str, str],
+                            kaskade: list[dict[str, Any]],
+                            fehlend: list[str]) -> dict[str, Any]:
+    """Die Felder, die das Modell verwenden darf - und sonst nichts.
+
+    Fehlende Werte werden ausdruecklich als None mitgegeben, damit das
+    Modell ueber die Luecke schreiben kann statt sie zu fuellen.
+    """
+    felder: dict[str, Any] = {}
+    for feld in ("aktenzeichen", "land", "ort", "objektart", "verkehrswert", "flaeche",
+                 "wohnungseigentum", "mea", "baujahr", "sanierungsjahr", "denkmal",
+                 "innenbesichtigung", "vermietet", "leerstand", "abgeschlossen",
+                 "energieklasse", "ist_miete", "hausgeld", "bog_instandsetzung",
+                 "vervielfaeltiger", "abt_ii", "einwohner", "aufgehoben",
+                 "status", "hoechstgebot", "bindende_grenze", "gik", "rendite", "b",
+                 "sanierungspuffer", "mindestgebot_5_10", "jahreskaltmiete",
+                 "bodenmiete", "vw_obergrenze"):
+        try:
+            felder[feld] = z[feld]
+        except (KeyError, IndexError):
+            continue
+    felder["quelle_je_feld"] = quellen
+    felder["offene_tatsachen"] = fehlend
+    felder["regelbefunde"] = [
+        f"{b['regel']}: {b['ergebnis']} - {b['begruendung']}" for b in kaskade
+    ]
+    return felder
+
+
 def _hausgeldvorrecht(k: Konfig, z: Any) -> float | None:
     if z["verkehrswert"] is None:
         return None
@@ -447,7 +676,16 @@ def _nk_satz(k: Konfig, z: Any) -> str:
 
 
 def _staffel(k: Konfig, z: Any) -> str:
-    """Gebotsstaffel ueber Gebotshoehen mal Mietansatz."""
+    """Gebotsstaffel: Gebotshoehen gegen Mietansaetze.
+
+    Zwei Tabellen. Die erste zeigt je Gebot die Gesamtinvestition und ob sie
+    in die Kasse passt - das ist die harte Grenze. Die zweite spannt die
+    Gebote gegen Mietansaetze und zeigt die Rendite in jeder Kombination.
+
+    Die zweite Tabelle BEHAUPTET NICHTS ueber die Miete dieses Objekts. Sie
+    sagt, was bei welcher Miete herauskaeme. Ist eine Miete belegt, wird ihre
+    Spalte gekennzeichnet.
+    """
     from regeln import gesamtinvestition, rendite
 
     vw = z["verkehrswert"]
@@ -456,30 +694,74 @@ def _staffel(k: Konfig, z: Any) -> str:
 
     puffer = float(z["sanierungspuffer"] or 0)
     we = bool(z["wohnungseigentum"])
-    miete = z["jahreskaltmiete"]
     b = float(z["b"] or k("bewirtschaftung.pauschale"))
+    flaeche = z["flaeche"]
 
-    stufen = [float(vw) * anteil for anteil in (0.40, 0.50, 0.60, 0.70, 0.80)]
-    if z["hoechstgebot"]:
-        stufen.append(float(z["hoechstgebot"]))
-    stufen = sorted(set(round(s) for s in stufen if s > 0))
+    gebote = sorted({
+        round(float(vw) * float(anteil)) for anteil in k("dossier.gebotsanteile")
+    } | ({round(float(z["hoechstgebot"]))} if z["hoechstgebot"] else set()))
+    gebote = [g for g in gebote if g > 0]
 
-    zeilen = ["| Gebot | Anteil VW | Nebenkosten | Gesamtinvestition | in der Kasse | Rendite |",
-              "|---:|---:|---:|---:|:---:|---:|"]
-    for gebot in stufen:
+    # --- Tabelle 1: passt das Gebot in die Kasse? --------------------------
+    zeilen = ["| Gebot | Anteil VW | Nebenkosten | Gesamtinvestition | in der Kasse |",
+              "|---:|---:|---:|---:|:---:|"]
+    for gebot in gebote:
         gik, satz, _ = gesamtinvestition(
             k, gebot=float(gebot), land=z["land"], verkehrswert=float(vw),
             puffer=puffer, wohnungseigentum=we,
         )
-        rend = rendite(k, jahreskaltmiete=miete, gik=gik, b=b)
-        passt = "ja" if gik <= k.kassengrenze else "**nein**"
+        marke = "ja" if gik <= k.kassengrenze else "**nein**"
+        if z["hoechstgebot"] and gebot == round(float(z["hoechstgebot"])):
+            marke += " ←"
         zeilen.append(
             f"| {_euro(gebot)} | {gebot / float(vw) * 100:.0f} % | "
-            f"{satz * 100:.1f} % | {_euro(gik)} | {passt} | {_prozent(rend, 2)} |"
+            f"{satz * 100:.1f} % | {_euro(gik)} | {marke} |"
         )
-    if miete is None:
+
+    if not flaeche:
         zeilen.append("")
-        zeilen.append("_Renditespalte leer: keine belegte Ist-Miete. Es wird nicht geschätzt._")
+        zeilen.append("_Ohne Wohnfläche keine Renditestaffel: der Mietansatz je m² "
+                      "lässt sich nicht auf eine Jahresmiete umrechnen._")
+        return "\n".join(zeilen)
+
+    # --- Tabelle 2: Gebot gegen Mietansatz ---------------------------------
+    ansaetze = [float(x) for x in k("dossier.mietansaetze")]
+    belegte_qm: float | None = None
+    if z["jahreskaltmiete"] and flaeche:
+        belegte_qm = float(z["jahreskaltmiete"]) / 12 / float(flaeche)
+        if not any(abs(belegte_qm - a) < 0.005 for a in ansaetze):
+            ansaetze = sorted(ansaetze + [round(belegte_qm, 2)])
+
+    kopf = "| Gebot |" + "".join(
+        f" {_zahl(a, 2)}{' •' if belegte_qm is not None and abs(a - belegte_qm) < 0.005 else ''} |"
+        for a in ansaetze
+    )
+    zeilen += ["", "**Rendite je Gebot und Mietansatz** (€/m² und Monat):", "",
+               kopf, "|---:|" + "---:|" * len(ansaetze)]
+
+    ziel = float(k("rendite.ziel"))
+    for gebot in gebote:
+        gik, _, _ = gesamtinvestition(
+            k, gebot=float(gebot), land=z["land"], verkehrswert=float(vw),
+            puffer=puffer, wohnungseigentum=we,
+        )
+        felder = []
+        for ansatz in ansaetze:
+            wert = rendite(k, jahreskaltmiete=ansatz * float(flaeche) * 12, gik=gik, b=b)
+            text = _prozent(wert, 1)
+            if wert is not None and wert >= ziel:
+                text = f"**{text}**"
+            felder.append(f" {text} |")
+        zeilen.append(f"| {_euro(gebot)} |" + "".join(felder))
+
+    zeilen += [
+        "",
+        f"Fett: Zielrendite von {_prozent(ziel, 1)} erreicht. "
+        + ("Der Punkt kennzeichnet den **belegten** Mietansatz."
+           if belegte_qm is not None
+           else "**Kein Mietansatz ist belegt** – die Tabelle sagt, was bei welcher "
+                "Miete herauskäme, nicht was diese Wohnung einbringt."),
+    ]
     return "\n".join(zeilen)
 
 
@@ -516,6 +798,49 @@ def _folge(eintrag: str) -> str:
         if stichwort.lower() in eintrag.lower():
             return folge
     return "Ohne diese Angabe bleibt die Prüfung unvollständig."
+
+
+# ---------------------------------------------------------------------------
+#  Ablegen
+# ---------------------------------------------------------------------------
+
+
+def dateiname(aktenzeichen: str, ort: str | None) -> str:
+    """Ein Dateiname, der sich im Dateimanager wiederfinden laesst."""
+    roh = f"{aktenzeichen} {ort or ''}".strip()
+    roh = (roh.replace("ä", "ae").replace("ö", "oe").replace("ü", "ue")
+              .replace("Ä", "Ae").replace("Ö", "Oe").replace("Ü", "Ue")
+              .replace("ß", "ss"))
+    roh = re.sub(r"[^A-Za-z0-9]+", "-", roh).strip("-")
+    return f"{roh or 'dossier'}.md"
+
+
+def schreibe(k: Konfig, ablage: Ablage, objekt_id: int, modell: Any = None,
+             ziel: str | Path | None = None) -> Path:
+    """Erzeugt das Dossier und legt es unter /share/zvg ab.
+
+    Der Pfad wird in der Tabelle dokument vermerkt, mit Pruefsumme - so ist
+    spaeter nachvollziehbar, welche Fassung ausgedruckt wurde.
+    """
+    z = _lade(ablage, objekt_id)
+    if z is None:
+        raise ValueError(f"Kein Objekt mit der Nummer {objekt_id}.")
+
+    text = erzeuge(k, ablage, objekt_id, modell)
+
+    ordner = Path(ziel) if ziel else (
+        Path(str(k("ablage.berichte"))) / str(k("dossier.unterverzeichnis", "dossiers"))
+    )
+    ordner.mkdir(parents=True, exist_ok=True)
+    pfad = ordner / dateiname(z["aktenzeichen"], z["ort"])
+    pfad.write_text(text, encoding="utf-8")
+
+    ablage.dokument_sichern(
+        pfad=str(pfad), art="dossier", objekt_id=objekt_id,
+        quelle="zvgsweep", sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+    )
+    log.info("Dossier geschrieben: %s", pfad)
+    return pfad
 
 
 # ---------------------------------------------------------------------------

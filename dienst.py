@@ -62,6 +62,13 @@ def zeitplan(k: konfig.Konfig, ablage: Ablage) -> None:
                 Sweep(k, ablage).lauf()
             except Exception:      # noqa: BLE001 - der Dienst darf nicht sterben
                 log.exception("Geplanter Suchlauf fehlgeschlagen")
+                # Der Lauf ist gescheitert - die Fristen laufen trotzdem
+                # weiter und muessen fortgeschrieben werden.
+                try:
+                    import aufgaben
+                    aufgaben.aktualisiere(k, ablage)
+                except Exception:  # noqa: BLE001
+                    log.exception("Fristen konnten nicht fortgeschrieben werden")
         _ende.wait(30)
 
 
@@ -114,6 +121,13 @@ def main(argumente: list[str] | None = None) -> int:
                 "%d frühere Ablehnungen stammen aus einem anderen Regelstand und sind "
                 "neu zu prüfen. Sichtbar unter 'Regeln'.", len(kippend)
             )
+
+    # Fristen einmal beim Start fortschreiben - der Dienst kann tagelang
+    # gelaufen sein, ohne dass ein Suchlauf etwas Neues gefunden hat.
+    import aufgaben
+    neue = aufgaben.aktualisiere(k, ablage)
+    if neue:
+        log.info("%d neue Aufgabe(n) aus den Terminen abgeleitet", neue)
 
     server = web.starte(k, ablage, werte.port)
     log.info("Oberfläche erreichbar auf Port %s", server.server_address[1])

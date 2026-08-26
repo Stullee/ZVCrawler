@@ -126,13 +126,52 @@ Suchsegment ab, weil sie Hausgeld einschließlich umlagefähiger Heizkosten
 gegen die Kaltmiete stellt. Sie läuft deshalb als **Warnflagge**, nicht als
 Ausschluss — umstellbar in `config.toml` unter `[regeln.b1] modus`.
 
+## Dossiers, Aufgaben, Entscheidungen
+
+**Dossier.** Aus Datenbank plus Vorlage entsteht ein Markdown mit dreizehn
+Abschnitten, das man ausdruckt und mit ins Gericht nimmt. Zwei Vorgaben
+sind nicht verhandelbar: Das Höchstgebotsfeld in Abschnitt 0 bleibt **leer**,
+solange Hausgeld und Ist-Miete nicht belegt sind — mit dem Vermerk, dass es
+nach der Akteneinsicht von Hand einzutragen ist. Und jede Zahl in Abschnitt 2
+trägt ihre Quelle.
+
+Abschnitt 4 spannt eine **Gebotsstaffel über beide Achsen**: Gebotshöhen
+gegen Mietansätze, in jeder Zelle die Rendite. Sie behauptet nichts über die
+Miete des Objekts — sie sagt, was bei welcher Miete herauskäme. Ist eine
+Miete belegt, ist ihre Spalte gekennzeichnet.
+
+Die Fließtexte in den Abschnitten 5 und 11 kommen vom Sprachmodell, gespeist
+**ausschließlich** aus Datenbankfeldern und wörtlichen Gutachtenzitaten. Jede
+Aussage muss auf ein benanntes Feld oder ein im Text auffindbares Zitat
+zurückführbar sein; was das nicht ist, wird verworfen und gezählt. Ohne
+Modell bleibt das Dossier bei den belegten Tatsachen.
+
+**Aufgaben.** Fristen wandern mit dem Kalender, nicht mit dem Suchlauf: eine
+Akteneinsicht entsteht, sobald der Termin näher als 30 Tage ist. Das Abhaken
+der Akteneinsicht setzt am Objekt fest, dass das Gutachten gelesen ist — und
+erzeugt damit die Aufgabe, die WEG-Protokolle anzufordern. Ein **abgelehntes**
+Objekt erzeugt keine Aufgaben; bei rund 800 Terminen täglich wäre die Liste
+sonst unbrauchbar.
+
+**Nach der Akteneinsicht eintragen.** Hausgeld, Abteilung II, Rücklage und
+Abgeschlossenheit stehen in keinem Kanal — sie kommen aus dem Gutachten oder
+vom Verwalter. Die Objektansicht hat dafür ein Formular; was dort eingetragen
+wird, gilt als Handeintrag, schlägt jede Schätzung und löst eine neue
+Berechnung aus. Erfahrungsgemäß **verschlechtert** das ein Objekt: ein
+eingetragenes Hausgeld hebt die gerechnete Bewirtschaftungsquote und senkt
+Rendite und Höchstgebot.
+
+**Entscheidungen** werden festgehalten, ändern aber nichts. Wer eine Regel
+ändern will, zieht sie danach in `config.toml` nach — erst das erzeugt einen
+neuen Regelstand und zeigt, welche früheren Ablehnungen dadurch kippen.
+
 ## Tests
 
 ```bash
 python3 -m unittest -v
 ```
 
-120 Tests, nur Standardbibliothek. Darunter alle sieben von Hand
+179 Tests, nur Standardbibliothek. Darunter alle sieben von Hand
 nachgerechneten Fälle des Regelwerks (Altenburg, Chemnitz, Plauen, Görlitz,
 Greiz, Oschersleben, VW-Obergrenzen), die Trennung von Aktenzeichen und
 angeklebtem Preis, und die vier Exposés — **einschließlich der Fälle, in

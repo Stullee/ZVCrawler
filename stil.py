@@ -94,6 +94,26 @@ nav.reiter a[aria-current="page"] {
 }
 .merksatz strong { display: block; font-size: 15px; margin-bottom: 2px; }
 
+.meldung {
+  background: var(--belegt-grund); border: 1px solid var(--belegt);
+  border-left-width: 5px; border-radius: 4px;
+  padding: 10px 14px; margin: 14px 0; font-size: 14px;
+}
+form.reihe { display: flex; flex-wrap: wrap; gap: 9px; align-items: flex-end; }
+form.reihe label { display: flex; flex-direction: column; gap: 3px;
+                   font-size: 12px; color: var(--tinte-leise); }
+form.reihe input, form.reihe select, form.reihe textarea {
+  font: inherit; font-size: 14px; padding: 6px 9px;
+  border: 1px solid var(--linie-stark); border-radius: 4px;
+  background: var(--grund); color: var(--tinte); min-width: 130px;
+}
+form.reihe textarea { min-width: 280px; min-height: 60px; resize: vertical; }
+form.reihe input:focus, form.reihe select:focus, form.reihe textarea:focus {
+  outline: 2px solid var(--belegt); outline-offset: 1px;
+}
+.knopf.klein { padding: 3px 10px; font-size: 12.5px; }
+tr.erledigt td { opacity: 0.55; }
+tr.erledigt .titel-text { text-decoration: line-through; }
 h1 { font-size: 25px; letter-spacing: -0.02em; margin: 24px 0 4px; font-weight: 700; }
 h2 { font-size: 18px; margin: 30px 0 10px; font-weight: 650;
      border-bottom: 1px solid var(--linie); padding-bottom: 5px; }

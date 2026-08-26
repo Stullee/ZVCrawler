@@ -59,6 +59,14 @@ def erzeuge(
     """
     heute = heute or date.today()
     termintag = als_datum(termin)
+
+    # Ein abgelehntes Objekt erzeugt keine Aufgaben. Welche Status zaehlen,
+    # steht in config.toml - nicht hier.
+    erlaubt = [str(s) for s in k("aufgaben.nur_fuer_status",
+                                 ["treffer", "beobachten", "unvollstaendig"])]
+    if status not in erlaubt:
+        return []
+
     az = objekt.get("aktenzeichen") or "?"
     ort = objekt.get("ort") or "?"
     gericht = objekt.get("gericht") or "das zustaendige Amtsgericht"
@@ -70,7 +78,7 @@ def erzeuge(
     tage_bis = (termintag - heute).days
 
     # 1. Neuer Kandidat mit Termin -> sofort anrufen
-    if status in ("treffer", "beobachten", "unvollstaendig"):
+    if True:
         liste.append({
             "titel": f"Amtsgericht anrufen: {az}",
             "beschreibung": (
@@ -163,3 +171,107 @@ def sichern(ablage: Any, objekt_id: int | None, liste: list[dict[str, Any]]) -> 
             )
             neu += 1
     return neu
+
+
+# ---------------------------------------------------------------------------
+#  Fortschreibung und Erledigung
+# ---------------------------------------------------------------------------
+
+#: Titelanfang -> Objektfelder, die beim Erledigen gesetzt werden.
+#: So loest das Abhaken der Akteneinsicht die Folgeaufgabe aus, statt dass
+#: der Nutzer sie sich selbst merken muss.
+ERLEDIGUNG_SETZT: tuple[tuple[str, dict[str, object]], ...] = (
+    ("Akteneinsicht:", {"gutachten_gelesen": True, "akteneinsicht_am": "HEUTE"}),
+    ("WEG-Protokolle anfordern:", {"weg_protokolle_eingesehen": True}),
+)
+
+
+def aktualisiere(k: Konfig, ablage: object, heute: date | None = None) -> int:
+    """Schreibt die Aufgaben aller Objekte mit Termin fort.
+
+    Wird nach jedem Lauf und beim Start aufgerufen. Fristen wandern mit dem
+    Kalender: eine Akteneinsicht entsteht, sobald der Termin naeher als
+    dreissig Tage ist - auch ohne neuen Suchlauf.
+
+    Bestehende Aufgaben werden nicht angefasst, nur fehlende ergaenzt.
+    """
+    heute = heute or date.today()
+    neu = 0
+
+    zeilen = ablage.alle(
+        "SELECT o.id, o.aktenzeichen, o.ort, o.gericht, o.gutachten_gelesen,"
+        "       o.akteneinsicht_am, t.datum AS termin,"
+        "       (SELECT b.status FROM bewertung b WHERE b.objekt_id = o.id"
+        "         ORDER BY b.id DESC LIMIT 1) AS status"
+        "  FROM objekt o"
+        "  JOIN termin t ON t.objekt_id = o.id"
+        " WHERE t.datum IS NOT NULL"
+        " GROUP BY o.id"
+    )
+    for zeile in zeilen:
+        liste = erzeuge(
+            k,
+            objekt={"aktenzeichen": zeile["aktenzeichen"], "ort": zeile["ort"],
+                    "gericht": zeile["gericht"]},
+            status=zeile["status"] or "unvollstaendig",
+            termin=zeile["termin"],
+            gutachten_gelesen=bool(zeile["gutachten_gelesen"]),
+            akteneinsicht_erledigt_am=zeile["akteneinsicht_am"],
+            heute=heute,
+        )
+        neu += sichern(ablage, int(zeile["id"]), liste)
+    return neu
+
+
+def erledige(ablage: object, aufgabe_id: int, k: Konfig | None = None,
+             heute: date | None = None) -> bool:
+    """Hakt eine Aufgabe ab und zieht die Folgen daraus.
+
+    Das Erledigen der Akteneinsicht setzt am Objekt fest, dass das Gutachten
+    gelesen ist - und erzeugt damit die Aufgabe, die WEG-Protokolle
+    anzufordern.
+    """
+    from db import jetzt
+
+    heute = heute or date.today()
+    aufgabe = ablage.eine("SELECT * FROM aufgabe WHERE id = ?", aufgabe_id)
+    if aufgabe is None:
+        return False
+
+    with ablage.schreiben() as verbindung:
+        verbindung.execute(
+            "UPDATE aufgabe SET status = 'erledigt', erledigt_am = ? WHERE id = ?",
+            (jetzt(), aufgabe_id),
+        )
+
+    objekt_id = aufgabe["objekt_id"]
+    if objekt_id is None:
+        return True
+
+    for anfang, felder in ERLEDIGUNG_SETZT:
+        if not str(aufgabe["titel"]).startswith(anfang):
+            continue
+        for feld, wert in felder.items():
+            ablage.objekt_merkmal(
+                objekt_id, feld,
+                heute.isoformat() if wert == "HEUTE" else wert,
+                herkunft="handeintrag",
+            )
+
+    if k is not None:
+        aktualisiere(k, ablage, heute=heute)
+    return True
+
+
+def oeffne(ablage: object, aufgabe_id: int) -> bool:
+    """Macht eine Erledigung rueckgaengig.
+
+    Die am Objekt gesetzten Merkmale bleiben stehen - was einmal eingesehen
+    wurde, bleibt eingesehen. Wer sich vertan hat, setzt es am Objekt zurueck.
+    """
+    with ablage.schreiben() as verbindung:
+        zeiger = verbindung.execute(
+            "UPDATE aufgabe SET status = 'offen', erledigt_am = NULL WHERE id = ?",
+            (aufgabe_id,),
+        )
+    return zeiger.rowcount > 0

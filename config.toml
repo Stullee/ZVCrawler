@@ -315,6 +315,12 @@ mietspiegel_hoechstalter_tage = 1095   # 3 Jahre
 # [aufgaben] - Fristen, die sich aus Terminen ergeben (Paragraph 11)
 # ---------------------------------------------------------------------------
 [aufgaben]
+# Nur fuer diese Status entstehen Aufgaben. Ein abgelehntes Objekt
+# rechtfertigt keine Fahrt zum Amtsgericht - und bei rund 800 Terminen
+# taeglich waere die Liste sonst unbrauchbar.
+# 'unvollstaendig' IST dabei: eine Luecke ist kein Nein, und gerade dort
+# ist die Akteneinsicht der Weg, sie zu schliessen.
+nur_fuer_status               = ["treffer", "beobachten", "unvollstaendig"]
 akteneinsicht_ab_tagen        = 30   # Termin naeher als 30 Tage
 akteneinsicht_frist_vor_termin = 14
 weg_protokolle_nach_tagen     = 2    # nach erledigter Akteneinsicht
@@ -376,3 +382,17 @@ vervielfaeltiger = [1.0, 40.0]
 bog              = [100.0, 500000.0]   # EUR
 verkehrswert     = [500.0, 5000000.0]  # EUR
 baujahr          = [1600, 2100]
+
+# ---------------------------------------------------------------------------
+# [dossier] - Aufbau der Gebotsstaffel (Paragraph 10, Abschnitt 4)
+#   Die Staffel spannt Gebotshoehen gegen Mietansaetze. Sie behauptet NICHTS
+#   ueber die Miete des Objekts - sie zeigt, was bei welcher Miete
+#   herauskaeme. Der belegte Mietansatz wird in der Tabelle gekennzeichnet.
+# ---------------------------------------------------------------------------
+[dossier]
+# Gebotshoehen als Anteil des Verkehrswerts.
+gebotsanteile = [0.40, 0.50, 0.60, 0.70, 0.80]
+# Mietansaetze in EUR je m2 und Monat.
+mietansaetze  = [3.50, 4.00, 4.50, 5.00, 5.50, 6.00]
+# Wohin die erzeugten Dossiers geschrieben werden.
+unterverzeichnis = "dossiers"

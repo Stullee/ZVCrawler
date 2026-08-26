@@ -21,6 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
+import aufgaben
 import stil
 from db import Ablage
 from git_ablage import GitAblage
@@ -177,9 +178,10 @@ def _hat(zeile: Any, feld: str) -> bool:
 class Seite:
     """Baut eine vollstaendige HTML-Seite mit Ingress-tauglichen Links."""
 
-    def __init__(self, praefix: str, aktiv: str = "") -> None:
+    def __init__(self, praefix: str, aktiv: str = "", meldung: str | None = None) -> None:
         self.praefix = praefix.rstrip("/")
         self.aktiv = aktiv
+        self.meldung = meldung
 
     def url(self, pfad: str = "") -> str:
         """Ein Link, relativ zum Ingress-Praefix."""
@@ -206,6 +208,7 @@ class Seite:
 <main class="rahmen">
   <h1>{e(titel)}</h1>
   {f'<p class="unterzeile">{e(unterzeile)}</p>' if unterzeile else ''}
+  {f'<div class="meldung">{e(self.meldung)}</div>' if self.meldung else ''}
   <div class="merksatz"><strong>{e(MERKSATZ)}</strong>{e(MERKSATZ_LANG)}</div>
   {inhalt}
   <footer class="fuss">
@@ -389,15 +392,63 @@ class Ansichten:
             f'<a class="knopf" href="{ziel_kontext}">Kontext-Ausgabe</a>'
             + (f' <a class="knopf" href="{e(z["url"])}" rel="noopener">Quelle öffnen</a>'
                if z["url"] and str(z["url"]).startswith("http") else "")
+            + f'<form method="post" action="{e(seite.url(f"dossier/{objekt_id}/ablegen"))}" '
+              'style="display:inline;margin-left:6px">'
+              '<button class="knopf" type="submit">Dossier nach /share/zvg ablegen</button></form>'
             + "</div>"
         )
 
+        akteneinsicht = self._akteneinsicht_formular(seite, objekt_id, z)
+
         return seite.rahmen(
             f'{z["aktenzeichen"]} · {z["ort"] or "?"}',
-            warnkasten + kopf + knoepfe + felder + rechnung + regeln_html + offen + zitat,
+            warnkasten + kopf + knoepfe + akteneinsicht + felder + rechnung
+            + regeln_html + offen + zitat,
             unterzeile=f'{z["land"]} · Status {z["status"] or "–"} · '
                        f'bewertet am {z["datum"] or "–"} · Regelstand {z["regelstand_id"] or "–"}',
         )
+
+    def _akteneinsicht_formular(self, seite: Seite, objekt_id: int, z: Any) -> str:
+        """Die Felder, die aus keinem Kanal kommen - nur aus der Akteneinsicht.
+
+        Hausgeld, Abteilung II und die WEG-Protokolle stehen ausschliesslich
+        im Verkehrswertgutachten. Hier werden sie nach der Einsicht von Hand
+        nachgetragen; danach wird das Objekt neu gerechnet.
+        """
+        def wahl(feld: str) -> str:
+            wert = z[feld] if feld in z.keys() else None
+            return "unbekannt" if wert is None else ("ja" if wert else "nein")
+
+        def text(feld: str) -> str:
+            wert = z[feld] if feld in z.keys() else None
+            return "" if wert is None else str(wert)
+
+        ziel = e(seite.url(f"objekt/{objekt_id}/merkmal"))
+        return f"""<details><summary>Nach der Akteneinsicht eintragen</summary>
+<form class="reihe" method="post" action="{ziel}" style="margin-top:12px">
+  {feld_html("hausgeld", "Hausgeld €/Monat", wert=text("hausgeld"), breite="130px")}
+  {feld_html("ist_miete", "Ist-Miete €/Jahr", wert=text("ist_miete"), breite="130px")}
+  {feld_html("energieklasse", "Energieklasse", wert=text("energieklasse"), breite="110px")}
+  {feld_html("abt_ii", "Abteilung II", wert=text("abt_ii"), breite="240px")}
+  {feld_html("abgeschlossen", "Abgeschlossen", auswahl=("unbekannt", "ja", "nein"),
+             wert=wahl("abgeschlossen"))}
+  {feld_html("weg_protokolle_eingesehen", "WEG-Protokolle",
+             auswahl=("unbekannt", "ja", "nein"), wert=wahl("weg_protokolle_eingesehen"))}
+  {feld_html("ruecklage_eingesehen", "Rücklage", auswahl=("unbekannt", "ja", "nein"),
+             wert=wahl("ruecklage_eingesehen"))}
+  {feld_html("instandhaltungsstau", "Instandhaltungsstau",
+             auswahl=("unbekannt", "ja", "nein"), wert=wahl("instandhaltungsstau"))}
+  {feld_html("gutachten_gelesen", "Gutachten gelesen",
+             auswahl=("unbekannt", "ja", "nein"), wert=wahl("gutachten_gelesen"))}
+  {feld_html("akteneinsicht_am", "Akteneinsicht am", wert=text("akteneinsicht_am"),
+             breite="140px")}
+  <button class="knopf stark" type="submit">Übernehmen und neu rechnen</button>
+</form>
+<p style="font-size:13px;color:var(--tinte-leise);margin:10px 0 0">
+Diese Felder stehen in keinem Kanal – sie kommen aus dem Verkehrswertgutachten
+oder vom Verwalter. Was hier eingetragen wird, gilt als <strong>Handeintrag</strong>
+und schlägt jede Schätzung. Ein leeres Feld löscht den Wert; <em>unbekannt</em>
+setzt ihn auf offen zurück.</p></details>"""
 
     def _felder_tabelle(self, z: Any, quellen: dict[str, str]) -> str:
         """Alle Felder mit Quellenangabe. Jede Zahl trägt ihre Herkunft."""
@@ -507,30 +558,69 @@ class Ansichten:
     # -- Aufgaben ------------------------------------------------------------
 
     def aufgaben(self, seite: Seite) -> bytes:
-        zeilen = self.ablage.alle(
+        offen = self.ablage.alle(
             "SELECT a.*, o.aktenzeichen, o.ort FROM aufgabe a"
             "  LEFT JOIN objekt o ON o.id = a.objekt_id"
             " WHERE a.status = 'offen' ORDER BY a.faellig IS NULL, a.faellig LIMIT 300"
         )
+        erledigt = self.ablage.alle(
+            "SELECT a.*, o.aktenzeichen, o.ort FROM aufgabe a"
+            "  LEFT JOIN objekt o ON o.id = a.objekt_id"
+            " WHERE a.status <> 'offen' ORDER BY a.erledigt_am DESC LIMIT 60"
+        )
         heute = date.today().isoformat()
-        if not zeilen:
-            inhalt = '<div class="karte"><p class="leer">Keine offenen Aufgaben.</p></div>'
-        else:
-            rumpf = "".join(self._aufgaben_zeile(a, heute) for a in zeilen)
-            inhalt = f"""<div class="tabellenrahmen"><table>
-<thead><tr><th class="zahl">Fällig</th><th>Aufgabe</th><th>Auslöser</th></tr></thead>
-<tbody>{rumpf}</tbody></table></div>"""
-        return seite.rahmen("Aufgaben", inhalt, unterzeile="Nach Fälligkeit.")
 
-    def _aufgaben_zeile(self, a: Any, heute: str) -> str:
+        knopf = (
+            f'<form method="post" action="{e(seite.url("aufgaben/aktualisieren"))}">'
+            '<button class="knopf" type="submit">Fristen aus den Terminen fortschreiben</button>'
+            "</form>"
+            '<p style="font-size:13px;color:var(--tinte-leise);margin:8px 0 0">'
+            "Fristen wandern mit dem Kalender: eine Akteneinsicht entsteht, sobald der "
+            "Termin näher als 30 Tage ist – auch ohne neuen Suchlauf. Das Abhaken der "
+            "Akteneinsicht erzeugt die Aufgabe, die WEG-Protokolle anzufordern.</p>"
+        )
+
+        if not offen:
+            liste = '<div class="karte"><p class="leer">Keine offenen Aufgaben.</p></div>'
+        else:
+            rumpf = "".join(self._aufgaben_zeile(seite, a, heute) for a in offen)
+            liste = f"""<div class="tabellenrahmen"><table>
+<thead><tr><th class="zahl">Fällig</th><th>Aufgabe</th><th>Auslöser</th><th></th></tr></thead>
+<tbody>{rumpf}</tbody></table></div>"""
+
+        alt = ""
+        if erledigt:
+            rumpf = "".join(self._aufgaben_zeile(seite, a, heute, offen=False) for a in erledigt)
+            alt = f"""<details><summary>Erledigt ({len(erledigt)})</summary>
+<div class="tabellenrahmen" style="margin-top:10px"><table>
+<thead><tr><th class="zahl">Fällig</th><th>Aufgabe</th><th class="zahl">Erledigt</th><th></th></tr></thead>
+<tbody>{rumpf}</tbody></table></div></details>"""
+
+        return seite.rahmen(
+            "Aufgaben", f'<div class="karte">{knopf}</div>' + liste + alt,
+            unterzeile="Nach Fälligkeit. Keine Erinnerungsketten, kein Countdown – "
+                       "eine Aufgabe hat eine Frist und einen Status, sonst nichts.",
+        )
+
+    def _aufgaben_zeile(self, seite: Seite, a: Any, heute: str, offen: bool = True) -> str:
         ueberfaellig = ""
-        if a["faellig"] and a["faellig"] < heute:
+        if offen and a["faellig"] and a["faellig"] < heute:
             ueberfaellig = ' <span class="marker abgelehnt">überfällig</span>'
+
+        ziel = seite.url(f"aufgabe/{a['id']}/{'erledigt' if offen else 'offen'}")
+        beschriftung = "Erledigt" if offen else "Wieder öffnen"
+        knopf = (f'<form method="post" action="{e(ziel)}">'
+                 f'<button class="knopf klein" type="submit">{beschriftung}</button></form>')
+
+        letzte = (f'<td>{e(a["quelle"])}</td>' if offen
+                  else f'<td class="zahl">{e((a["erledigt_am"] or "")[:10])}</td>')
+        klasse = "" if offen else ' class="erledigt"'
         return (
-            f'<tr><td class="zahl">{e(a["faellig"] or "–")}{ueberfaellig}</td>'
-            f'<td><strong>{e(a["titel"])}</strong>'
+            f"<tr{klasse}>"
+            f'<td class="zahl">{e(a["faellig"] or "–")}{ueberfaellig}</td>'
+            f'<td><strong class="titel-text">{e(a["titel"])}</strong>'
             f'<div style="font-size:13px;color:var(--tinte-leise)">{e(a["beschreibung"])}</div></td>'
-            f'<td>{e(a["quelle"])}</td></tr>'
+            f"{letzte}<td>{knopf}</td></tr>"
         )
 
     # -- Abdeckung -----------------------------------------------------------
@@ -587,16 +677,49 @@ class Ansichten:
             return f'<div class="tabellenrahmen"><table><thead><tr>{kopf}</tr></thead>' \
                    f"<tbody>{rumpf}</tbody></table></div>"
 
+        formular_miete = f"""<details><summary>Mietreferenz erfassen</summary>
+<form class="reihe" method="post" action="{e(seite.url("referenzwert/miete"))}"
+      style="margin-top:12px">
+  {feld_html("ort", "Ort", pflicht=True)}
+  {feld_html("plz", "PLZ", breite="90px")}
+  {feld_html("objektklasse", "Objektklasse", breite="150px")}
+  {feld_html("unterer_rand", "unterer Rand €/m²", breite="120px")}
+  {feld_html("median", "Median €/m²", breite="110px")}
+  {feld_html("oberer_rand", "oberer Rand €/m²", breite="120px")}
+  {feld_html("stand", "Stand (JJJJ-MM-TT)", breite="140px")}
+  {feld_html("quelle", "Quelle", breite="220px")}
+  {feld_html("ist_belegt", "Beleg", auswahl=("nein", "ja"))}
+  <button class="knopf stark" type="submit">Speichern</button>
+</form>
+<p style="font-size:13px;color:var(--tinte-leise);margin:10px 0 0">
+Der <strong>untere Rand</strong> ist der Wert, gegen den B.9a prüft. Setze
+<em>Beleg</em> nur auf <em>ja</em>, wenn die Zahl aus einem Mietspiegel, einem
+Gutachten oder einer Auskunft stammt – nicht bei einer Annahme. Ohne diese
+Trennung wird aus einer Schätzung nach drei Wochen ein Fakt.</p></details>"""
+
+        formular_hausgeld = f"""<details><summary>Hausgeldreferenz erfassen</summary>
+<form class="reihe" method="post" action="{e(seite.url("referenzwert/hausgeld"))}"
+      style="margin-top:12px">
+  {feld_html("ort", "Ort", pflicht=True)}
+  {feld_html("baujahr_klasse", "Baujahrsklasse", breite="150px")}
+  {feld_html("eur_je_qm", "€/m² und Monat", breite="130px")}
+  {feld_html("flaeche", "Bezugsfläche m²", breite="130px")}
+  {feld_html("stand", "Stand (JJJJ-MM-TT)", breite="140px")}
+  {feld_html("quelle", "Quelle", breite="220px")}
+  {feld_html("ist_belegt", "Beleg", auswahl=("nein", "ja"))}
+  <button class="knopf stark" type="submit">Speichern</button>
+</form></details>"""
+
         return seite.rahmen(
             "Referenzwerte",
-            "<h2>Mieten</h2>"
+            "<h2>Mieten</h2>" + formular_miete
             + tabelle(mieten, [("ort", "Ort"), ("objektklasse", "Klasse"),
                                ("unterer_rand", "unterer Rand"), ("median", "Median"),
                                ("oberer_rand", "oberer Rand"), ("stand", "Stand"),
                                ("quelle", "Quelle"), ("ist_belegt", "Beleg")],
                        "Keine Mietreferenzen hinterlegt. B.9a bleibt damit überall offen – "
                        "es wird nichts geschätzt.")
-            + "<h2>Hausgeld</h2>"
+            + "<h2>Hausgeld</h2>" + formular_hausgeld
             + tabelle(hausgeld, [("ort", "Ort"), ("baujahr_klasse", "Baujahrsklasse"),
                                  ("eur_je_qm", "€/m²"), ("stand", "Stand"),
                                  ("quelle", "Quelle"), ("ist_belegt", "Beleg")],
@@ -663,9 +786,24 @@ zu prüfen – sie können kippen.</div>
             "Es wird beim ersten Lauf angelegt.</p></div>"
         )
 
+        formular = f"""<details><summary>Entscheidung festhalten</summary>
+<form class="reihe" method="post" action="{e(seite.url("entscheidung"))}"
+      style="margin-top:12px">
+  {feld_html("thema", "Thema", breite="200px", pflicht=True)}
+  {feld_html("entscheidung", "Entscheidung", breite="260px", pflicht=True)}
+  {feld_html("betroffene_regeln", "Betroffene Regeln", breite="150px")}
+  {feld_html("begruendung", "Begründung", art="mehrzeilig")}
+  <button class="knopf stark" type="submit">Festhalten</button>
+</form>
+<p style="font-size:13px;color:var(--tinte-leise);margin:10px 0 0">
+Eine Entscheidung ist eine Notiz, keine Regeländerung. Ändert sie das
+Regelwerk, ist sie danach in <code>config.toml</code> nachzuziehen – erst
+das erzeugt einen neuen Regelstand und zeigt, welche Ablehnungen kippen.</p>
+</details>"""
+
         return seite.rahmen(
             "Regeln und Entscheidungen",
-            b1_kasten + kipp_html
+            b1_kasten + kipp_html + formular
             + '<h2>Regelstände</h2><div class="tabellenrahmen"><table><thead><tr>'
               '<th class="zahl">Nr.</th><th>Datum</th><th>Prüfsumme</th><th>Begründung</th>'
               f"</tr></thead><tbody>{stand_rumpf}</tbody></table></div>"
@@ -736,6 +874,13 @@ class Dienst:
         self.ansichten = Ansichten(k, ablage)
         self._lauf_laeuft = threading.Lock()
         self.letzter_fehler: str | None = None
+        self.meldung: str | None = None
+
+    @property
+    def modell(self) -> Any:
+        """Das Sprachmodell fuer die Dossier-Fliesstexte, falls eingeschaltet."""
+        from llm import Modell
+        return Modell(self.k)
 
     def lauf_starten(self) -> str:
         """Startet einen Suchlauf im Hintergrund.
@@ -759,6 +904,91 @@ class Dienst:
 
         threading.Thread(target=arbeit, name="zvg-lauf", daemon=True).start()
         return "Suchlauf gestartet."
+
+
+def feld_html(name: str, beschriftung: str, art: str = "text",
+              wert: str = "", breite: str = "", pflicht: bool = False,
+              auswahl: tuple[str, ...] = ()) -> str:
+    """Ein beschriftetes Eingabefeld. Kein JavaScript, nur HTML."""
+    kennung = f"f_{name}"
+    if auswahl:
+        moeglichkeiten = "".join(
+            f'<option value="{e(m)}"{" selected" if m == wert else ""}>{e(m)}</option>'
+            for m in auswahl
+        )
+        eingabe = f'<select id="{kennung}" name="{e(name)}">{moeglichkeiten}</select>'
+    elif art == "mehrzeilig":
+        eingabe = (f'<textarea id="{kennung}" name="{e(name)}"'
+                   f'{" required" if pflicht else ""}>{e(wert)}</textarea>')
+    else:
+        stil_breite = f' style="min-width:{breite}"' if breite else ""
+        eingabe = (f'<input id="{kennung}" name="{e(name)}" type="{e(art)}" '
+                   f'value="{e(wert)}"{stil_breite}{" required" if pflicht else ""}>')
+    return f'<label for="{kennung}">{e(beschriftung)}{eingabe}</label>'
+
+
+def _kommazahl(roh: str | None) -> float | None:
+    """Deutsche oder englische Schreibweise. Unlesbar -> None, nie 0."""
+    if roh is None:
+        return None
+    text = str(roh).strip().replace(" ", "").replace("€", "")
+    if not text:
+        return None
+    if "," in text:
+        text = text.replace(".", "").replace(",", ".")
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def neu_bewerten(k: Konfig, ablage: Ablage, objekt_id: int) -> None:
+    """Rechnet ein Objekt nach einer Handeingabe neu durch.
+
+    Die Bewertung merkt sich dabei den heute geltenden Regelstand.
+    """
+    import regeln
+    from regeln import Herkunft, Objekt
+
+    z = ablage.eine("SELECT * FROM objekt WHERE id = ?", objekt_id)
+    if z is None:
+        return
+    quellen_roh = json.loads(z["quelle_je_feld"] or "{}")
+    quellen = {}
+    for feld, name in quellen_roh.items():
+        try:
+            quellen[feld] = Herkunft(name)
+        except ValueError:
+            continue
+
+    objekt = Objekt(
+        aktenzeichen=z["aktenzeichen"], land=z["land"], ort=z["ort"], plz=z["plz"],
+        strasse=z["strasse"], objektart=z["objektart"], gericht=z["gericht"], url=z["url"],
+        verkehrswert=z["verkehrswert"], flaeche=z["flaeche"],
+        wohnungseigentum=_wahrheit(z["wohnungseigentum"]), mea=z["mea"],
+        baujahr=z["baujahr"], sanierungsjahr=z["sanierungsjahr"],
+        denkmal=_wahrheit(z["denkmal"]), innenbesichtigung=_wahrheit(z["innenbesichtigung"]),
+        vermietet=_wahrheit(z["vermietet"]), leerstand=_wahrheit(z["leerstand"]),
+        abgeschlossen=_wahrheit(z["abgeschlossen"]), energieklasse=z["energieklasse"],
+        ist_miete_jahr=z["ist_miete"], hausgeld_monat=z["hausgeld"],
+        bog_instandsetzung=z["bog_instandsetzung"], vervielfaeltiger=z["vervielfaeltiger"],
+        instandhaltungsstau=_wahrheit(z["instandhaltungsstau"]),
+        weg_protokolle_eingesehen=_wahrheit(z["weg_protokolle_eingesehen"]),
+        ruecklage_eingesehen=_wahrheit(z["ruecklage_eingesehen"]),
+        abt_ii=z["abt_ii"], aufgehoben=_wahrheit(z["aufgehoben"]),
+        zustandstext=z["zustandstext"], gutachtenzitat=z["gutachtenzitat"],
+        einwohner=z["einwohner"], quellen=quellen,
+    )
+    untergrenze, belegt = ablage.marktuntergrenze(z["ort"])
+    bewertung = regeln.bewerte(objekt, k, marktuntergrenze=untergrenze,
+                               marktuntergrenze_belegt=belegt)
+    regelstand_id, _ = ablage.regelstand_sichern(k.regelstand())
+    ablage.bewertung_sichern(objekt_id, bewertung, regelstand_id)
+
+
+def _wahrheit(wert: Any) -> bool | None:
+    """SQLite kennt kein bool. 1/0 zu True/False, NULL bleibt None."""
+    return None if wert is None else bool(wert)
 
 
 def markdown_karte(k: Konfig, ablage: Ablage) -> str:
@@ -870,40 +1100,220 @@ class Griff(BaseHTTPRequestHandler):
 
     do_HEAD = do_GET
 
+    def _formular(self) -> dict[str, str]:
+        """Liest ein abgeschicktes Formular."""
+        laenge = int(self.headers.get("Content-Length") or 0)
+        if not laenge or laenge > 1_000_000:
+            return {}
+        rohdaten = self.rfile.read(laenge).decode("utf-8", "replace")
+        return {name: werte[0] for name, werte in parse_qs(rohdaten, keep_blank_values=True).items()}
+
     def do_POST(self) -> None:      # noqa: N802
-        pfad, _ = self._pfad()
+        try:
+            self._post_wege()
+        except Exception:            # noqa: BLE001 - der Server darf nicht sterben
+            log.exception("Fehler beim Verarbeiten von %s", self.path)
+            self.dienst.meldung = f"Fehlgeschlagen: {traceback.format_exc().splitlines()[-1]}"
+            self._weiter(self._zurueck())
+
+    def _zurueck(self, pfad: str = "") -> str:
         praefix = self._praefix()
+        ziel = f"{praefix}/{pfad.lstrip('/')}" if praefix else f"/{pfad.lstrip('/')}"
+        return ziel
+
+    def _post_wege(self) -> None:
+        pfad, _ = self._pfad()
+        ablage = self.dienst.ablage
+        k = self.dienst.k
+
         if pfad in ("lauf", "webhook/lauf"):
             meldung = self.dienst.lauf_starten()
             if pfad.startswith("webhook"):
                 self._sende(json.dumps({"meldung": meldung}).encode("utf-8"),
                             "application/json; charset=utf-8")
             else:
-                self._weiter(f"{praefix}/" if praefix else "/")
+                self.dienst.meldung = meldung
+                self._weiter(self._zurueck())
             return
+
+        formular = self._formular()
+
+        # -- Aufgaben --------------------------------------------------------
+        if pfad.startswith("aufgabe/"):
+            teile = pfad.split("/")
+            aufgabe_id = int(teile[1])
+            was = teile[2] if len(teile) > 2 else "erledigt"
+            if was == "offen":
+                aufgaben.oeffne(ablage, aufgabe_id)
+                self.dienst.meldung = "Aufgabe wieder geöffnet."
+            else:
+                aufgaben.erledige(ablage, aufgabe_id, k)
+                self.dienst.meldung = "Aufgabe erledigt. Folgeaufgaben wurden fortgeschrieben."
+            self._weiter(self._zurueck("aufgaben"))
+            return
+
+        if pfad == "aufgaben/aktualisieren":
+            anzahl = aufgaben.aktualisiere(k, ablage)
+            self.dienst.meldung = (
+                f"{anzahl} neue Aufgabe(n) aus den Terminen abgeleitet."
+                if anzahl else "Keine neuen Aufgaben – alle Fristen sind bereits erfasst."
+            )
+            self._weiter(self._zurueck("aufgaben"))
+            return
+
+        # -- Entscheidungen (Paragraph 12) -----------------------------------
+        if pfad == "entscheidung":
+            thema = formular.get("thema", "").strip()
+            entscheidung = formular.get("entscheidung", "").strip()
+            if not thema or not entscheidung:
+                self.dienst.meldung = "Thema und Entscheidung dürfen nicht leer sein."
+            else:
+                ablage.entscheidung_sichern(
+                    thema=thema, entscheidung=entscheidung,
+                    begruendung=formular.get("begruendung", ""),
+                    betroffene_regeln=formular.get("betroffene_regeln", ""),
+                )
+                self.dienst.meldung = (
+                    "Entscheidung festgehalten. Ändert sie eine Regel, ist sie jetzt "
+                    "noch in config.toml nachzuziehen – erst das erzeugt einen neuen "
+                    "Regelstand."
+                )
+            self._weiter(self._zurueck("regeln"))
+            return
+
+        # -- Referenzwerte ---------------------------------------------------
+        if pfad == "referenzwert/miete":
+            ort = formular.get("ort", "").strip()
+            if not ort:
+                self.dienst.meldung = "Ohne Ort kein Referenzwert."
+            else:
+                ablage.referenz_miete_sichern(
+                    ort=ort,
+                    plz=formular.get("plz", ""),
+                    objektklasse=formular.get("objektklasse", ""),
+                    unterer_rand=_kommazahl(formular.get("unterer_rand")),
+                    median=_kommazahl(formular.get("median")),
+                    oberer_rand=_kommazahl(formular.get("oberer_rand")),
+                    quelle=formular.get("quelle", ""),
+                    stand=formular.get("stand", ""),
+                    ist_belegt=formular.get("ist_belegt") == "ja",
+                )
+                self.dienst.meldung = f"Mietreferenz für {ort} gespeichert."
+            self._weiter(self._zurueck("referenzwerte"))
+            return
+
+        if pfad == "referenzwert/hausgeld":
+            ort = formular.get("ort", "").strip()
+            if not ort:
+                self.dienst.meldung = "Ohne Ort kein Referenzwert."
+            else:
+                ablage.referenz_hausgeld_sichern(
+                    ort=ort,
+                    baujahr_klasse=formular.get("baujahr_klasse", ""),
+                    eur_je_qm=_kommazahl(formular.get("eur_je_qm")),
+                    flaeche=_kommazahl(formular.get("flaeche")),
+                    quelle=formular.get("quelle", ""),
+                    stand=formular.get("stand", ""),
+                    ist_belegt=formular.get("ist_belegt") == "ja",
+                )
+                self.dienst.meldung = f"Hausgeldreferenz für {ort} gespeichert."
+            self._weiter(self._zurueck("referenzwerte"))
+            return
+
+        # -- Merkmale aus der Akteneinsicht ----------------------------------
+        if pfad.startswith("objekt/") and pfad.endswith("/merkmal"):
+            objekt_id = int(pfad.split("/")[1])
+            self._merkmal_setzen(objekt_id, formular)
+            self._weiter(self._zurueck(f"objekt/{objekt_id}"))
+            return
+
+        # -- Dossier ablegen -------------------------------------------------
+        if pfad.startswith("dossier/") and pfad.endswith("/ablegen"):
+            objekt_id = int(pfad.split("/")[1])
+            import dossier as dossier_modul
+            ziel = dossier_modul.schreibe(k, ablage, objekt_id, self.dienst.modell)
+            self.dienst.meldung = f"Dossier abgelegt: {ziel}"
+            self._weiter(self._zurueck(f"objekt/{objekt_id}"))
+            return
+
         self._sende(b"Nicht gefunden", "text/plain; charset=utf-8", 404)
+
+    #: Felder, die der Nutzer nach der Akteneinsicht von Hand eintraegt.
+    #: Sie kommen aus keinem Kanal - nur aus dem Gutachten oder vom Verwalter.
+    MERKMALE: dict[str, str] = {
+        "hausgeld": "zahl",
+        "ist_miete": "zahl",
+        "abt_ii": "text",
+        "energieklasse": "text",
+        "abgeschlossen": "wahrheit",
+        "weg_protokolle_eingesehen": "wahrheit",
+        "ruecklage_eingesehen": "wahrheit",
+        "instandhaltungsstau": "wahrheit",
+        "gutachten_gelesen": "wahrheit",
+        "akteneinsicht_am": "text",
+    }
+
+    def _merkmal_setzen(self, objekt_id: int, formular: dict[str, str]) -> None:
+        """Traegt die von Hand erfassten Felder ein und bewertet neu."""
+        ablage, k = self.dienst.ablage, self.dienst.k
+        gesetzt: list[str] = []
+
+        for feld, art in self.MERKMALE.items():
+            if feld not in formular:
+                continue
+            roh = formular[feld].strip()
+            if roh == "":
+                wert = None                      # ausdrueckliches Leeren
+            elif art == "zahl":
+                wert = _kommazahl(roh)
+                if wert is None:
+                    continue
+            elif art == "wahrheit":
+                if roh == "unbekannt":
+                    wert = None
+                else:
+                    wert = roh in ("ja", "1", "true")
+            else:
+                wert = roh
+            ablage.objekt_merkmal(objekt_id, feld, wert, herkunft="handeintrag")
+            gesetzt.append(feld)
+
+        if not gesetzt:
+            self.dienst.meldung = "Nichts zu übernehmen."
+            return
+
+        neu_bewerten(k, ablage, objekt_id)
+        aufgaben.aktualisiere(k, ablage)
+        self.dienst.meldung = (
+            f"{len(gesetzt)} Feld(er) übernommen und neu gerechnet: {', '.join(gesetzt)}."
+        )
 
     def _wege(self) -> None:
         pfad, _abfrage = self._pfad()
         praefix = self._praefix()
         ansichten = self.dienst.ansichten
+        # Eine Meldung wird genau einmal gezeigt.
+        meldung, self.dienst.meldung = self.dienst.meldung, None
+
+        def seite(aktiv: str = "") -> Seite:
+            return Seite(praefix, aktiv, meldung)
 
         if pfad in ("", "index.html"):
-            self._sende(ansichten.ranking(Seite(praefix, "")))
+            self._sende(ansichten.ranking(seite("")))
         elif pfad == "handpruefung":
-            self._sende(ansichten.handpruefung(Seite(praefix, "handpruefung")))
+            self._sende(ansichten.handpruefung(seite("handpruefung")))
         elif pfad == "aufgaben":
-            self._sende(ansichten.aufgaben(Seite(praefix, "aufgaben")))
+            self._sende(ansichten.aufgaben(seite("aufgaben")))
         elif pfad == "abdeckung":
-            self._sende(ansichten.abdeckung(Seite(praefix, "abdeckung")))
+            self._sende(ansichten.abdeckung(seite("abdeckung")))
         elif pfad == "referenzwerte":
-            self._sende(ansichten.referenzwerte(Seite(praefix, "referenzwerte")))
+            self._sende(ansichten.referenzwerte(seite("referenzwerte")))
         elif pfad == "regeln":
-            self._sende(ansichten.regeln(Seite(praefix, "regeln")))
+            self._sende(ansichten.regeln(seite("regeln")))
         elif pfad == "laeufe":
-            self._sende(ansichten.laeufe(Seite(praefix, "laeufe")))
+            self._sende(ansichten.laeufe(seite("laeufe")))
         elif pfad.startswith("objekt/"):
-            self._sende(ansichten.objekt(Seite(praefix), int(pfad.split("/", 1)[1])))
+            self._sende(ansichten.objekt(seite(), int(pfad.split("/", 1)[1])))
         elif pfad.startswith("dossier/"):
             self._dossier(int(pfad.split("/", 1)[1]))
         elif pfad.startswith("kontext/"):
