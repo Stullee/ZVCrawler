@@ -478,6 +478,8 @@ def main(argumente: list[str] | None = None) -> int:
         level=logging.DEBUG if werte.ausfuehrlich else logging.INFO,
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
     )
+    import diagnose
+    diagnose.ring_einhaengen()
 
     k = konfig.lade(werte.konfig)
     ablage = Ablage(werte.datenbank or str(k("ablage.datenbank")))

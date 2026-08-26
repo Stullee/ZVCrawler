@@ -105,6 +105,24 @@ Eine fertig gerenderte Fassung liefert das Add-on unter `/karte.md`.
 - **Knopf** in der Oberfläche, oben auf der Ranking-Seite.
 - **Webhook** für Automationen: `POST` auf `/webhook/lauf`.
 
+## Wenn etwas nicht stimmt
+
+Unter **Läufe → Diagnosebericht** erzeugt das Add-on einen Bericht, den du
+weitergeben kannst. Er prüft, was läuft und was fehlt, und sammelt die
+Warnungen und Fehler seit dem Start.
+
+Der Bericht enthält **keine** Zugangsschlüssel und keine Tokens — nur den
+Vermerk, ob sie gesetzt sind. Die Kontaktadresse erscheint verkürzt.
+Aktenzeichen und Orte sind öffentliche Gerichtsdaten; die Objektstichprobe
+zeigt sie trotzdem nur, wenn du sie ausdrücklich anforderst.
+
+Daneben liegt **Mitgelieferte Vorlagen einspielen**. Dateien unter
+`/config/zvg/` werden von einem Update absichtlich nie überschrieben — sonst
+gingen deine Änderungen verloren. Wer früh installiert hat, behält deshalb
+eine veraltete `gemeinden.csv`, ohne es zu merken. Der Diagnosebericht sagt,
+ob es sich lohnt; die bisherige Fassung wird beim Einspielen daneben
+gesichert.
+
 ## Wo was liegt
 
 | Pfad | Inhalt |

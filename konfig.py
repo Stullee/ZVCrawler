@@ -84,6 +84,10 @@ class Konfig:
             ("ZVG_LLM_AKTIV", ("llm", "aktiv"), _wahrheit),
             ("ZVG_PORT", ("web", "port"), int),
             ("ZVG_DATENBANK", ("ablage", "datenbank"), str),
+            # Setzt ZVG_KONFIG_DIR, folgt ablage.konfig_dir mit. Sonst suchte
+            # die Anwendung die Konfiguration am einen Ort und schriebe ihre
+            # Vorlagen an den anderen.
+            ("ZVG_KONFIG_DIR", ("ablage", "konfig_dir"), str),
         )
         for name, pfad, wandler in umgebung:
             roh = os.environ.get(name)
@@ -233,6 +237,33 @@ def lade(pfad: str | os.PathLike[str] | None = None) -> Konfig:
         except tomllib.TOMLDecodeError as fehler:
             raise KonfigFehler(f"{pfad} ist kein gueltiges TOML: {fehler}") from fehler
     return Konfig(daten, pfad)
+
+
+def vorlage_erneuern(konfig_dir: str | os.PathLike[str], name: str) -> tuple[Path, Path]:
+    """Ersetzt eine Datei im Konfigurationsordner durch die mitgelieferte.
+
+    Die bisherige Fassung wird NICHT weggeworfen, sondern danebengelegt -
+    wer eigene Zeilen ergaenzt hatte, findet sie wieder.
+
+    Gibt (neue Datei, Sicherung) zurueck.
+    """
+    quelle = Path(__file__).with_name(name)
+    if not quelle.exists():
+        raise KonfigFehler(f"Es gibt keine mitgelieferte Fassung von {name}.")
+
+    ziel_dir = Path(konfig_dir)
+    ziel_dir.mkdir(parents=True, exist_ok=True)
+    ziel = ziel_dir / name
+
+    sicherung = ziel_dir / f"{name}.vorher-{date.today().isoformat()}"
+    if ziel.exists():
+        zaehler = 1
+        while sicherung.exists():
+            sicherung = ziel_dir / f"{name}.vorher-{date.today().isoformat()}-{zaehler}"
+            zaehler += 1
+        shutil.copy2(ziel, sicherung)
+    shutil.copy2(quelle, ziel)
+    return ziel, sicherung
 
 
 def vorlagen_anlegen(konfig_dir: str | os.PathLike[str]) -> list[Path]:

@@ -77,6 +77,7 @@ python3 zvgsweep.py --einmal            # ein Lauf, dann Schluss
 | `git_ablage.py` | `/config/zvg` als Git-Repository mit selbsttätigen Commits. |
 | `web.py`, `stil.py` | Oberfläche. Serverseitig gerendert, kein Framework, kein Bauschritt. |
 | `dienst.py` | Der Dauerdienst: Oberfläche plus Zeitplan. |
+| `diagnose.py` | Selbstprüfung und Diagnosebericht zum Weitergeben. |
 | `gemeinden.csv` | Amtliche Einwohnerzahlen für B.6, 2.376 Gemeinden. |
 | `gemeinden_import.py` | Setzt das amtliche Verzeichnis (GV100AD) in `gemeinden.csv` um. |
 | `ha-addons/zvgsweep/` | Die Add-on-Verpackung. |
@@ -165,13 +166,49 @@ Rendite und Höchstgebot.
 ändern will, zieht sie danach in `config.toml` nach — erst das erzeugt einen
 neuen Regelstand und zeigt, welche früheren Ablehnungen dadurch kippen.
 
+## Diagnose
+
+Wenn etwas nicht stimmt, erzeugt die Anwendung einen Bericht, den man
+weitergeben kann — an den Entwickler oder in ein Gespräch mit einem
+Sprachmodell:
+
+```bash
+python3 diagnose.py                     # knapp
+python3 diagnose.py --voll              # mit Objektstichprobe
+python3 diagnose.py --datei bericht.md
+```
+
+In der Oberfläche liegt derselbe Bericht unter **Läufe → Diagnosebericht**.
+
+Er schüttet nicht nur Zahlen aus, sondern **prüft**: ist `pdftotext` da, ist
+eine echte Kontaktadresse gesetzt, ist die Datenbank beschreibbar, welche
+Nebenkostensätze sind nicht belegt, wie alt ist das Gemeindeverzeichnis, was
+fehlt den Objekten am häufigsten. Dazu die Warnungen und Fehler seit dem
+Start — ohne die stünde dort nur, *dass* etwas schieflief, nicht was.
+
+**Was nie hineinkommt:** der Anthropic-Schlüssel, der Supervisor-Token, und
+alles andere, was wie ein Zugangsschlüssel aussieht. Vermerkt wird nur, *ob*
+etwas gesetzt ist; die Kontaktadresse erscheint verkürzt. Alles im Freitext,
+das einem Schlüssel ähnelt, wird verdeckt. Jeder Abschnitt scheitert für
+sich — ein Bericht, der an einer kaputten Tabelle abstürzt, wäre gerade dann
+nutzlos, wenn man ihn braucht.
+
+### Veraltete Vorlagen
+
+Dateien unter `/config/zvg/` werden von einem Update **absichtlich nie**
+überschrieben, sonst gingen eigene Änderungen verloren. Der Preis: wer früh
+installiert hat, behält eine veraltete Fassung, ohne es zu merken. Der
+Diagnosebericht erkennt das und nennt die bessere mitgelieferte Fassung; unter
+**Läufe → Mitgelieferte Vorlagen einspielen** lässt sie sich übernehmen. Die
+bisherige wird als `<name>.vorher-<datum>` danebengelegt, nicht weggeworfen.
+
 ## Tests
 
 ```bash
 python3 -m unittest -v
 ```
 
-179 Tests, nur Standardbibliothek. Darunter alle sieben von Hand
+208 Tests, nur Standardbibliothek. Darunter alle sieben von Hand
 nachgerechneten Fälle des Regelwerks (Altenburg, Chemnitz, Plauen, Görlitz,
 Greiz, Oschersleben, VW-Obergrenzen), die Trennung von Aktenzeichen und
 angeklebtem Preis, und die vier Exposés — **einschließlich der Fälle, in

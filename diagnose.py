@@ -1,0 +1,687 @@
+#!/usr/bin/env python3
+"""Diagnosebericht.
+
+Erzeugt einen Bericht, den man weitergeben kann - an den Entwickler, in
+ein Gespraech mit einem Sprachmodell, oder ins eigene Gedaechtnis. Er
+schuettet nicht nur Zahlen aus, sondern PRUEFT: was laeuft, was fehlt,
+was ist zuletzt schiefgegangen.
+
+    python3 diagnose.py                     # knapper Bericht auf die Konsole
+    python3 diagnose.py --voll              # mit Objektstichprobe
+    python3 diagnose.py --datei bericht.md  # in eine Datei
+
+In der Oberflaeche liegt derselbe Bericht unter /diagnose.
+
+WAS NIE HINEINKOMMT: der Anthropic-Schluessel, der Supervisor-Token, und
+alles andere, was wie ein Zugangsschluessel aussieht. Es wird nur vermerkt,
+OB etwas gesetzt ist. Vor dem Weitergeben trotzdem selbst darueberschauen -
+Aktenzeichen und Orte sind oeffentliche Gerichtsdaten, aber es bleibt deine
+Entscheidung, sie weiterzugeben.
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import logging
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import textwrap
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger("zvg.diagnose")
+
+#: Umgebungsvariablen, deren INHALT nie in den Bericht darf.
+GEHEIM = (
+    "ANTHROPIC_API_KEY", "SUPERVISOR_TOKEN", "ZVG_HA_TOKEN", "HASSIO_TOKEN",
+    "GITHUB_TOKEN", "GH_TOKEN", "AWS_SECRET_ACCESS_KEY", "OPENAI_API_KEY",
+)
+
+#: Muster, die im Freitext verdeckt werden - falls doch einmal etwas
+#: durchrutscht, das wie ein Schluessel aussieht.
+VERDECKEN = (
+    re.compile(r"\bsk-[A-Za-z0-9_\-]{12,}"),
+    re.compile(r"\bBearer\s+[A-Za-z0-9._\-]{16,}", re.IGNORECASE),
+    re.compile(r"\b[A-Fa-f0-9]{40,}\b"),          # lange Hexketten (Token)
+    re.compile(r"(?i)(token|key|secret|passwor[dt])\s*[=:]\s*\S+"),
+)
+
+
+def verdecke(text: str) -> str:
+    """Ersetzt alles, was wie ein Zugangsschluessel aussieht."""
+    if not text:
+        return ""
+    for muster in VERDECKEN:
+        text = muster.sub("«verdeckt»", text)
+    return text
+
+
+# ---------------------------------------------------------------------------
+#  Protokollring - die letzten Warnungen und Fehler
+# ---------------------------------------------------------------------------
+
+
+class Protokollring(logging.Handler):
+    """Behaelt die letzten Warnungen und Fehler im Speicher.
+
+    Ohne das steht im Diagnosebericht nur, DASS etwas schieflief, nicht was.
+    Der Ring haelt nur wenige hundert Eintraege - er ist kein Ersatz fuer
+    das Containerprotokoll.
+    """
+
+    def __init__(self, groesse: int = 200) -> None:
+        super().__init__(level=logging.WARNING)
+        self.eintraege: collections.deque[dict[str, str]] = collections.deque(maxlen=groesse)
+
+    def emit(self, satz: logging.LogRecord) -> None:
+        try:
+            text = satz.getMessage()
+        except Exception:                       # noqa: BLE001
+            text = str(satz.msg)
+        eintrag = {
+            "zeit": datetime.fromtimestamp(satz.created).isoformat(timespec="seconds"),
+            "stufe": satz.levelname,
+            "quelle": satz.name,
+            "text": verdecke(text)[:400],
+        }
+        if satz.exc_info:
+            spur = logging.Formatter().formatException(satz.exc_info)
+            eintrag["spur"] = verdecke(spur.strip().splitlines()[-1])[:300]
+        self.eintraege.append(eintrag)
+
+
+#: Der eine Ring dieses Prozesses.
+RING = Protokollring()
+
+
+def ring_einhaengen() -> Protokollring:
+    """Haengt den Ring in die Wurzel des Protokolls, hoechstens einmal."""
+    wurzel = logging.getLogger()
+    if RING not in wurzel.handlers:
+        wurzel.addHandler(RING)
+    return RING
+
+
+# ---------------------------------------------------------------------------
+#  Selbstpruefung
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Befund:
+    """Ergebnis einer einzelnen Pruefung."""
+
+    name: str
+    stand: str                 # "gut" | "warnung" | "fehler" | "aus"
+    text: str
+    rat: str = ""
+
+    @property
+    def zeichen(self) -> str:
+        return {"gut": "OK", "warnung": "!", "fehler": "X", "aus": "-"}.get(self.stand, "?")
+
+
+@dataclass
+class Bericht:
+    befunde: list[Befund] = field(default_factory=list)
+    abschnitte: list[tuple[str, str]] = field(default_factory=list)
+
+    def pruefe(self, name: str, stand: str, text: str, rat: str = "") -> None:
+        self.befunde.append(Befund(name, stand, text, rat))
+
+    def abschnitt(self, titel: str, inhalt: str) -> None:
+        self.abschnitte.append((titel, inhalt))
+
+    @property
+    def fehler(self) -> list[Befund]:
+        return [b for b in self.befunde if b.stand == "fehler"]
+
+    @property
+    def warnungen(self) -> list[Befund]:
+        return [b for b in self.befunde if b.stand == "warnung"]
+
+
+def _pruefe_umgebung(bericht: Bericht, k: Any) -> None:
+    """Was der Dienst zum Laufen braucht: Werkzeuge und Schluessel."""
+    pdftotext = shutil.which(str(k("gutachten.pdftotext", "pdftotext")))
+    if pdftotext:
+        try:
+            fassung = subprocess.run([pdftotext, "-v"], capture_output=True, text=True,
+                                     timeout=10).stderr.splitlines()[0]
+        except Exception:                       # noqa: BLE001
+            fassung = "Fassung nicht ermittelbar"
+        bericht.pruefe("pdftotext", "gut", f"{pdftotext} ({fassung})")
+    else:
+        bericht.pruefe(
+            "pdftotext", "fehler", "nicht gefunden",
+            "Ohne pdftotext laeuft der Gutachtenleser leer - und der ist der "
+            "eigentliche Wert. Im Dockerfile steht poppler-utils; ausserhalb "
+            "des Containers nachinstallieren.",
+        )
+
+    if shutil.which("git"):
+        bericht.pruefe("git", "gut", "vorhanden")
+    else:
+        bericht.pruefe("git", "warnung", "nicht gefunden",
+                       "Ohne git gibt es keine selbsttaetigen Commits in /config/zvg. "
+                       "Die Anwendung laeuft trotzdem.")
+
+    try:
+        import anthropic                        # noqa: F401
+        bericht.pruefe("Paket anthropic", "gut", "vorhanden")
+    except ImportError:
+        bericht.pruefe("Paket anthropic", "warnung", "nicht installiert",
+                       "Der Gutachtenleser arbeitet dann nur mit den Suchmustern.")
+
+
+def _pruefe_konfiguration(bericht: Bericht, k: Any) -> None:
+    bericht.pruefe("Konfiguration", "gut",
+                   f"{k.pfad} (Pruefsumme {k.datei_hash[:16]})")
+
+    if k.ueberschrieben:
+        bericht.pruefe(
+            "Umgebungsueberschreibungen", "gut",
+            ", ".join(k.ueberschrieben),
+            "Diese Werte kommen aus den Add-on-Optionen, nicht aus config.toml. "
+            "Sie erzeugen KEINEN neuen Regelstand.",
+        )
+
+    kontakt = str(k("sweep.kontakt", "")).strip()
+    if not kontakt or kontakt == "kontakt@example.org":
+        bericht.pruefe(
+            "Kontaktadresse", "fehler",
+            "nicht gesetzt" if not kontakt else "noch die Beispieladresse",
+            "Ohne echte Kontaktadresse im User-Agent wird nicht abgerufen. "
+            "Einzutragen in den Add-on-Optionen unter 'kontakt'.",
+        )
+    else:
+        name, _, rest = kontakt.partition("@")
+        bericht.pruefe("Kontaktadresse", "gut", f"{name[:2]}…@{rest}")
+
+    nicht_belegt = []
+    for land in ("sachsen", "sachsen-anhalt", "thueringen", "brandenburg",
+                 "mecklenburg-vorpommern"):
+        try:
+            if not k.nebenkostensatz(land, 25000)[1]:
+                nicht_belegt.append(land)
+        except Exception:                       # noqa: BLE001
+            nicht_belegt.append(f"{land} (kein Satz hinterlegt)")
+    if nicht_belegt:
+        bericht.pruefe(
+            "Nebenkostensaetze", "warnung",
+            f"nicht belegt fuer {', '.join(nicht_belegt)}",
+            "Aus der Grunderwerbsteuer fortgeschrieben. Vor einem Gebot beim "
+            "Amtsgericht gegenpruefen und in config.toml berichtigen.",
+        )
+    else:
+        bericht.pruefe("Nebenkostensaetze", "gut", "alle belegt")
+
+    b1 = k.regel("b1")
+    if b1.get("modus") == "warnung":
+        bericht.pruefe("Regel B.1", "warnung", "laeuft als Warnflagge, nicht als Ausschluss",
+                       "Das ist der vorgesehene Zustand, solange die Entscheidung zum "
+                       "Hausgeld offen ist. Umstellen in config.toml unter [regeln.b1].")
+    else:
+        bericht.pruefe("Regel B.1", "gut", f"modus = {b1.get('modus')}")
+
+
+def _pruefe_ablage(bericht: Bericht, k: Any, ablage: Any) -> None:
+    pfad = Path(ablage.pfad)
+    try:
+        groesse = pfad.stat().st_size
+        bericht.pruefe("Datenbank", "gut", f"{pfad} ({groesse / 1024:.0f} kB)")
+    except OSError as fehler:
+        bericht.pruefe("Datenbank", "fehler", f"{pfad}: {fehler}")
+        return
+
+    try:
+        with ablage.schreiben() as verbindung:
+            verbindung.execute("CREATE TABLE IF NOT EXISTS _schreibprobe (x INTEGER)")
+            verbindung.execute("DROP TABLE _schreibprobe")
+        bericht.pruefe("Datenbank beschreibbar", "gut", "ja")
+    except Exception as fehler:                 # noqa: BLE001
+        bericht.pruefe("Datenbank beschreibbar", "fehler", str(fehler)[:200],
+                       "Ohne Schreibrecht kann kein Lauf etwas ablegen.")
+
+    for name, pfadwert in (("Konfigurationsordner", k("ablage.konfig_dir", None)),
+                           ("Berichte", k("ablage.berichte", None))):
+        if not pfadwert:
+            continue
+        ordner = Path(str(pfadwert))
+        if not ordner.exists():
+            bericht.pruefe(name, "warnung", f"{ordner} fehlt",
+                           "Wird beim naechsten Start angelegt.")
+        elif os.access(ordner, os.W_OK):
+            bericht.pruefe(name, "gut", str(ordner))
+        else:
+            bericht.pruefe(name, "fehler", f"{ordner} ist nicht beschreibbar")
+
+
+def _pruefe_anbindungen(bericht: Bericht, k: Any) -> None:
+    from ha_client import HomeAssistant
+    from llm import Modell
+
+    ha = HomeAssistant(k)
+    if ha.verfuegbar:
+        bericht.pruefe("Home Assistant", "gut", f"Token gesetzt, Basis {ha.basis}")
+    else:
+        bericht.pruefe("Home Assistant", "aus", ha.grund() or "nicht angebunden",
+                       "Die Anwendung laeuft ohne HA weiter - es werden nur keine "
+                       "Sensoren gesetzt.")
+
+    modell = Modell(k)
+    if modell.verfuegbar:
+        bericht.pruefe("Sprachmodell", "gut",
+                       f"{modell.modell} (Ersatz {modell.modell_ersatz})")
+    else:
+        stand = "aus" if not modell.eingeschaltet else "warnung"
+        bericht.pruefe("Sprachmodell", stand, modell.grund_der_nichtverfuegbarkeit() or "",
+                       "Ohne Modell arbeitet der Gutachtenleser nur mit den Suchmustern "
+                       "und das Dossier bleibt bei den belegten Tatsachen.")
+
+    gesetzt = [name for name in GEHEIM if os.environ.get(name)]
+    bericht.pruefe("Zugangsschluessel", "gut",
+                   f"gesetzt: {', '.join(gesetzt) if gesetzt else 'keine'}",
+                   "Es wird nur vermerkt, OB sie gesetzt sind - nie ihr Inhalt.")
+
+
+def _pruefe_gemeinden(bericht: Bericht, k: Any) -> None:
+    """Prueft das benutzte Verzeichnis - und ob die mitgelieferte Fassung besser ist.
+
+    Die Vorlage in /config/zvg wird bei einem Update ABSICHTLICH nie
+    ueberschrieben, damit Nutzeraenderungen erhalten bleiben. Das heisst
+    aber auch: wer frueh installiert hat, behaelt die ungepruefte Vorlage
+    fuer immer, ohne es zu merken. Genau das faellt hier auf.
+    """
+    import gemeinden as gemeinden_modul
+
+    benutzt = Path(str(k("ablage.konfig_dir", "."))) / "gemeinden.csv"
+    mitgeliefert = Path(__file__).with_name("gemeinden.csv")
+    if not benutzt.exists():
+        benutzt = mitgeliefert
+    if not benutzt.exists():
+        bericht.pruefe("Gemeindeverzeichnis", "fehler", "gemeinden.csv nicht gefunden",
+                       "B.6 bleibt damit ueberall offen - jedes Objekt geht in die "
+                       "Handpruefung.")
+        return
+
+    def beschreibe(pfad: Path) -> tuple[int, int, set[str]]:
+        verzeichnis = gemeinden_modul.lade(pfad)
+        belegte = sum(1 for g in verzeichnis.eintraege if g.ist_belegt)
+        staende = {g.stand for g in verzeichnis.eintraege if g.stand}
+        return len(verzeichnis), belegte, staende
+
+    anzahl, belegte, staende = beschreibe(benutzt)
+    stand = ", ".join(sorted(staende)) or "ohne Stand"
+
+    if belegte == anzahl and anzahl > 100:
+        bericht.pruefe("Gemeindeverzeichnis", "gut",
+                       f"{benutzt}: {anzahl} Gemeinden, alle belegt, Stand {stand}")
+        return
+
+    rat = ("Ungepruefte Werte gelten als nicht belegt. Amtliches Verzeichnis "
+           "mit `python3 gemeinden_import.py <GV100AD-Datei>` erzeugen.")
+
+    # Ist die mitgelieferte Fassung besser als die benutzte?
+    if mitgeliefert.exists() and mitgeliefert.resolve() != benutzt.resolve():
+        m_anzahl, m_belegte, m_staende = beschreibe(mitgeliefert)
+        if m_belegte > belegte:
+            rat = (
+                f"Die MITGELIEFERTE Fassung ist besser: {m_anzahl} Gemeinden, "
+                f"{m_belegte} belegt, Stand {', '.join(sorted(m_staende)) or '?'}. "
+                f"Deine Fassung unter {benutzt} wird bei einem Update absichtlich "
+                "nicht ueberschrieben. Einspielen mit dem Knopf unter 'Läufe' "
+                f"oder von Hand: cp {mitgeliefert} {benutzt}"
+            )
+
+    bericht.pruefe("Gemeindeverzeichnis", "warnung",
+                   f"{benutzt}: {anzahl} Gemeinden, davon {belegte} belegt", rat)
+
+
+# ---------------------------------------------------------------------------
+#  Zahlenteil
+# ---------------------------------------------------------------------------
+
+
+def _zahlen(ablage: Any) -> str:
+    zeilen = ["| Tabelle | Zeilen |", "|---|---:|"]
+    for tabelle in ("objekt", "bewertung", "ablehnung", "aufgabe", "termin",
+                    "referenz_miete", "referenz_hausgeld", "dokument",
+                    "entscheidung", "regelstand", "lauf", "gutachten_feld"):
+        try:
+            anzahl = ablage.wert(f"SELECT count(*) FROM {tabelle}")
+        except Exception:                       # noqa: BLE001
+            anzahl = "—"
+        zeilen.append(f"| {tabelle} | {anzahl} |")
+    return "\n".join(zeilen)
+
+
+def _status(ablage: Any) -> str:
+    zeilen = ablage.alle(
+        "SELECT b.status, count(*) AS anzahl FROM bewertung b"
+        " WHERE b.id = (SELECT max(id) FROM bewertung WHERE objekt_id = b.objekt_id)"
+        " GROUP BY b.status ORDER BY anzahl DESC"
+    )
+    if not zeilen:
+        return "_Noch keine Bewertungen._"
+    teile = ["| Status | Objekte |", "|---|---:|"]
+    teile += [f"| {z['status']} | {z['anzahl']} |" for z in zeilen]
+    return "\n".join(teile)
+
+
+def _ablehnungsgruende(ablage: Any) -> str:
+    zeilen = ablage.alle(
+        "SELECT regel, count(*) AS anzahl FROM ablehnung"
+        " GROUP BY regel ORDER BY anzahl DESC LIMIT 15"
+    )
+    if not zeilen:
+        return "_Keine Ablehnungen._"
+    teile = ["| Regel | Ablehnungen |", "|---|---:|"]
+    teile += [f"| {z['regel']} | {z['anzahl']} |" for z in zeilen]
+    return "\n".join(teile)
+
+
+def _offene_tatsachen(ablage: Any) -> str:
+    """Was am haeufigsten fehlt - das sagt, wo die Anwendung blind ist."""
+    zaehler: collections.Counter[str] = collections.Counter()
+    for zeile in ablage.alle(
+        "SELECT b.fehlend FROM bewertung b"
+        " WHERE b.id = (SELECT max(id) FROM bewertung WHERE objekt_id = b.objekt_id)"
+    ):
+        try:
+            for eintrag in json.loads(zeile["fehlend"] or "[]"):
+                zaehler[str(eintrag)] += 1
+        except json.JSONDecodeError:
+            continue
+    if not zaehler:
+        return "_Nichts offen._"
+    teile = ["| Offene Tatsache | Objekte |", "|---|---:|"]
+    teile += [f"| {name} | {anzahl} |" for name, anzahl in zaehler.most_common(15)]
+    return "\n".join(teile)
+
+
+def _laeufe(ablage: Any, anzahl: int = 10) -> str:
+    zeilen = ablage.alle(f"SELECT * FROM lauf ORDER BY id DESC LIMIT {int(anzahl)}")
+    if not zeilen:
+        return "_Noch kein Lauf._"
+    teile = ["| Beginn | Status | Gesichtet | Neu | Treffer | Dauer | Meldung |",
+             "|---|---|---:|---:|---:|---:|---|"]
+    for z in zeilen:
+        meldung = verdecke(str(z["meldung"] or ""))[:160].replace("|", "\\|")
+        dauer = f"{z['dauer']:.1f} s" if z["dauer"] else "—"
+        teile.append(
+            f"| {str(z['beginn'])[:19]} | {z['status']} | {z['gesichtet']} | "
+            f"{z['neu']} | {z['treffer']} | {dauer} | {meldung} |"
+        )
+    return "\n".join(teile)
+
+
+def _aufgabenlage(ablage: Any) -> str:
+    heute = date.today().isoformat()
+    offen = ablage.wert("SELECT count(*) FROM aufgabe WHERE status = 'offen'") or 0
+    ueberfaellig = ablage.wert(
+        "SELECT count(*) FROM aufgabe WHERE status = 'offen' AND faellig < ?", heute) or 0
+    erledigt = ablage.wert("SELECT count(*) FROM aufgabe WHERE status <> 'offen'") or 0
+    naechste = ablage.eine(
+        "SELECT faellig, titel FROM aufgabe WHERE status = 'offen' AND faellig IS NOT NULL"
+        " ORDER BY faellig LIMIT 1")
+    zeilen = [f"- offen: **{offen}**, davon ueberfaellig: **{ueberfaellig}**",
+              f"- erledigt: {erledigt}"]
+    if naechste:
+        zeilen.append(f"- naechste Frist: {naechste['faellig']} — {naechste['titel']}")
+    return "\n".join(zeilen)
+
+
+def _referenzlage(ablage: Any) -> str:
+    zeilen = []
+    for tabelle, name in (("referenz_miete", "Mieten"), ("referenz_hausgeld", "Hausgeld")):
+        gesamt = ablage.wert(f"SELECT count(*) FROM {tabelle}") or 0
+        belegt = ablage.wert(f"SELECT count(*) FROM {tabelle} WHERE ist_belegt = 1") or 0
+        zeilen.append(f"- {name}: {gesamt} Eintraege, davon {belegt} belegt")
+    if all("0 Eintraege" in z for z in zeilen):
+        zeilen.append("- **Ohne belegte Marktuntergrenze bleibt B.9a ueberall offen.** "
+                      "Es wird nichts geschaetzt.")
+    return "\n".join(zeilen)
+
+
+def _regelstaende(ablage: Any) -> str:
+    zeilen = ablage.alle("SELECT * FROM regelstand ORDER BY id DESC LIMIT 5")
+    if not zeilen:
+        return "_Kein Regelstand erfasst._"
+    teile = ["| Nr. | Datum | Pruefsumme | Begruendung |", "|---:|---|---|---|"]
+    teile += [f"| {z['id']} | {z['datum']} | `{z['datei_hash'][:16]}` | "
+              f"{(z['begruendung'] or z['aenderung'] or '—')[:80]} |" for z in zeilen]
+    aktuell = zeilen[0]["id"]
+    kippend = ablage.kippende_ablehnungen(aktuell)
+    if kippend:
+        teile.append("")
+        teile.append(f"**{len(kippend)} Ablehnung(en) stammen aus einem anderen "
+                     "Regelstand und sind neu zu pruefen.**")
+    return "\n".join(teile)
+
+
+def _protokoll(ring: Protokollring, anzahl: int = 25) -> str:
+    eintraege = list(ring.eintraege)[-anzahl:]
+    if not eintraege:
+        return "_Keine Warnungen oder Fehler seit dem Start._"
+    teile = []
+    for eintrag in reversed(eintraege):
+        teile.append(f"- `{eintrag['zeit']}` **{eintrag['stufe']}** "
+                     f"{eintrag['quelle']}: {eintrag['text']}")
+        if eintrag.get("spur"):
+            teile.append(f"  - {eintrag['spur']}")
+    return "\n".join(teile)
+
+
+def _stichprobe(ablage: Any, anzahl: int = 8) -> str:
+    """Eine Handvoll Objekte mit ihrem Rechenstand."""
+    zeilen = ablage.alle(
+        "SELECT o.aktenzeichen, o.land, o.ort, o.objektart, o.verkehrswert, o.flaeche,"
+        "       o.ist_miete, o.hausgeld, o.einwohner, o.quelle_je_feld,"
+        "       b.status, b.hoechstgebot, b.bindende_grenze, b.rendite, b.b,"
+        "       b.bodenmiete, b.traegt_nicht, b.fehlend"
+        "  FROM objekt o JOIN bewertung b ON b.objekt_id = o.id"
+        " WHERE b.id = (SELECT max(id) FROM bewertung WHERE objekt_id = o.id)"
+        " ORDER BY CASE b.status WHEN 'treffer' THEN 0 WHEN 'beobachten' THEN 1"
+        "          WHEN 'unvollstaendig' THEN 2 ELSE 3 END, b.hoechstgebot DESC"
+        f" LIMIT {int(anzahl)}"
+    )
+    if not zeilen:
+        return "_Keine Objekte._"
+
+    teile = []
+    for z in zeilen:
+        quellen = json.loads(z["quelle_je_feld"] or "{}")
+        fehlend = json.loads(z["fehlend"] or "[]")
+        teile.append(textwrap.dedent(f"""\
+            #### {z['aktenzeichen']} · {z['ort'] or '?'} ({z['land']})
+
+            - Status **{z['status']}**, Hoechstgebot {z['hoechstgebot']}
+              (bindend: {z['bindende_grenze']}, traegt: {'nein' if z['traegt_nicht'] else 'ja'})
+            - Verkehrswert {z['verkehrswert']}, Flaeche {z['flaeche']},
+              Ist-Miete {z['ist_miete']}, Hausgeld {z['hausgeld']},
+              Einwohner {z['einwohner']}
+            - Rendite {z['rendite']}, b {z['b']}, Bodenmiete {z['bodenmiete']}
+            - Herkunft: {', '.join(f'{f}={h}' for f, h in sorted(quellen.items())) or '—'}
+            - Offen: {', '.join(fehlend) if fehlend else '—'}"""))
+    return "\n\n".join(teile)
+
+
+def _fassung() -> str:
+    """Welcher Stand laeuft hier?"""
+    teile = [f"Python {platform.python_version()} auf {platform.system()} "
+             f"{platform.machine()}"]
+    commit = os.environ.get("ZVG_COMMIT")
+    if commit:
+        teile.append(f"Add-on-Commit `{commit[:12]}`")
+    else:
+        try:
+            ergebnis = subprocess.run(
+                ["git", "-C", str(Path(__file__).parent), "log", "-1",
+                 "--pretty=format:%h %aI %s"],
+                capture_output=True, text=True, timeout=10)
+            if ergebnis.returncode == 0 and ergebnis.stdout.strip():
+                teile.append(f"Quellstand `{ergebnis.stdout.strip()[:90]}`")
+        except Exception:                       # noqa: BLE001
+            pass
+    return " · ".join(teile)
+
+
+# ---------------------------------------------------------------------------
+#  Der Bericht
+# ---------------------------------------------------------------------------
+
+
+def _versuche(titel: str, bauen: Any, bericht: Bericht) -> str:
+    """Baut einen Abschnitt. Scheitert er, sagt der Bericht das - und laeuft weiter."""
+    try:
+        return bauen()
+    except Exception as fehler:                 # noqa: BLE001
+        meldung = f"{type(fehler).__name__}: {fehler}"
+        log.warning("Diagnoseabschnitt %r gescheitert: %s", titel, meldung)
+        bericht.pruefe(f"Abschnitt {titel}", "fehler", verdecke(meldung)[:200],
+                       "Dieser Teil des Berichts fehlt. Der Rest ist brauchbar.")
+        return f"_Dieser Abschnitt liess sich nicht bauen: {verdecke(meldung)[:200]}_"
+
+
+def erzeuge(k: Any, ablage: Any, *, voll: bool = False,
+            ring: Protokollring | None = None) -> str:
+    """Baut den vollstaendigen Diagnosebericht als Markdown."""
+    ring = ring or RING
+    bericht = Bericht()
+
+    _pruefe_umgebung(bericht, k)
+    _pruefe_konfiguration(bericht, k)
+    _pruefe_ablage(bericht, k, ablage)
+    _pruefe_anbindungen(bericht, k)
+    _pruefe_gemeinden(bericht, k)
+
+    teile: list[str] = []
+    t = teile.append
+
+    t("# Diagnosebericht ZVG-Assistent")
+    t("")
+    t(f"Erzeugt am {datetime.now().isoformat(timespec='seconds')}  ")
+    t(_fassung())
+    t("")
+
+    # --- Kurzfassung zuerst -------------------------------------------------
+    if bericht.fehler:
+        t(f"## ⚠ {len(bericht.fehler)} Fehler")
+        t("")
+        for befund in bericht.fehler:
+            t(f"- **{befund.name}**: {befund.text}")
+            if befund.rat:
+                t(f"  - {befund.rat}")
+        t("")
+    elif bericht.warnungen:
+        t(f"## {len(bericht.warnungen)} Hinweis(e), keine Fehler")
+        t("")
+    else:
+        t("## Keine Fehler, keine Hinweise")
+        t("")
+
+    # --- Selbstpruefung -----------------------------------------------------
+    t("## Selbstprüfung")
+    t("")
+    t("| | Prüfung | Ergebnis |")
+    t("|---|---|---|")
+    for befund in bericht.befunde:
+        text = befund.text.replace("|", "\\|")
+        t(f"| {befund.zeichen} | {befund.name} | {text} |")
+    t("")
+    raete = [b for b in bericht.befunde if b.rat and b.stand in ("warnung", "fehler")]
+    if raete:
+        t("**Dazu:**")
+        t("")
+        for befund in raete:
+            t(f"- *{befund.name}*: {befund.rat}")
+        t("")
+
+    # --- Zahlen -------------------------------------------------------------
+    #
+    # Jeder Abschnitt scheitert fuer sich. Ein Diagnosebericht, der an einer
+    # kaputten Tabelle abstuerzt, ist nutzlos - gerade dann braucht man ihn.
+    for titel, bauen in (
+        ("Bestand", lambda: _zahlen(ablage)),
+        ("Status der Objekte", lambda: _status(ablage)),
+        ("Ablehnungen nach Regel", lambda: _ablehnungsgruende(ablage)),
+        ("Was am häufigsten fehlt", lambda: _offene_tatsachen(ablage)),
+        ("Aufgabenlage", lambda: _aufgabenlage(ablage)),
+        ("Referenzwerte", lambda: _referenzlage(ablage)),
+        ("Regelstände", lambda: _regelstaende(ablage)),
+        ("Letzte Läufe", lambda: _laeufe(ablage)),
+        ("Warnungen und Fehler seit dem Start", lambda: _protokoll(ring)),
+    ):
+        t(f"## {titel}")
+        t("")
+        t(_versuche(titel, bauen, bericht))
+        t("")
+
+    if voll:
+        t("## Objektstichprobe")
+        t("")
+        t("Aktenzeichen und Orte sind öffentliche Gerichtsdaten. Trotzdem: vor dem")
+        t("Weitergeben selbst darüberschauen.")
+        t("")
+        t(_versuche("Objektstichprobe", lambda: _stichprobe(ablage), bericht))
+        t("")
+
+    t("---")
+    t("")
+    t("Dieser Bericht enthält **keine** Zugangsschlüssel und keine Tokens — nur den")
+    t("Vermerk, ob sie gesetzt sind. Anderes, das wie ein Schlüssel aussieht, ist")
+    t("verdeckt. Erzeugt mit `python3 diagnose.py`"
+      + (" --voll" if voll else "") + ".")
+    return "\n".join(teile)
+
+
+def main(argumente: list[str] | None = None) -> int:
+    zerleger = argparse.ArgumentParser(
+        description="Erzeugt einen Diagnosebericht.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=__doc__,
+    )
+    zerleger.add_argument("--konfig", default=None)
+    zerleger.add_argument("--datenbank", default=None)
+    zerleger.add_argument("--voll", action="store_true",
+                          help="mit Objektstichprobe")
+    zerleger.add_argument("--datei", default=None, help="in eine Datei schreiben")
+    werte = zerleger.parse_args(argumente)
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    ring_einhaengen()
+
+    import konfig as konfig_modul
+    from db import Ablage
+
+    try:
+        k = konfig_modul.lade(werte.konfig)
+    except Exception as fehler:                 # noqa: BLE001
+        print(f"Die Konfiguration liess sich nicht laden: {fehler}", file=sys.stderr)
+        return 2
+
+    ablage = Ablage(werte.datenbank or str(k("ablage.datenbank")))
+    try:
+        text = erzeuge(k, ablage, voll=werte.voll)
+    finally:
+        ablage.schliessen()
+
+    if werte.datei:
+        Path(werte.datei).write_text(text, encoding="utf-8")
+        print(f"Bericht geschrieben: {werte.datei}")
+    else:
+        print(text)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

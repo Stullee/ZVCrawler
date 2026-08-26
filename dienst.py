@@ -87,6 +87,10 @@ def main(argumente: list[str] | None = None) -> int:
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
         stream=sys.stdout,
     )
+    # Warnungen und Fehler mitschreiben, damit der Diagnosebericht sagen
+    # kann, WAS schieflief - nicht nur, dass etwas schieflief.
+    import diagnose
+    diagnose.ring_einhaengen()
 
     # Fehlen config.toml oder gemeinden.csv am Ablageort, wird eine Vorlage
     # geschrieben. Vorhandene Dateien werden nie angefasst.

@@ -471,6 +471,39 @@ class TestWebFormulare(_Grundlage):
         self.assertEqual(code, 303)
         self.assertEqual(ziel, f"{praefix}/aufgaben")
 
+    def test_diagnosebericht_ueber_die_oberflaeche(self) -> None:
+        import urllib.request
+        for pfad in ("diagnose", "diagnose/voll"):
+            with self.subTest(pfad=pfad):
+                with urllib.request.urlopen(f"{self.basis}/{pfad}", timeout=15) as antwort:
+                    self.assertEqual(antwort.status, 200)
+                    text = antwort.read().decode("utf-8")
+                self.assertIn("# Diagnosebericht", text)
+                self.assertIn("Selbstprüfung", text)
+        self.assertIn("Objektstichprobe", text)
+
+    def test_vorlage_einspielen_ueber_die_oberflaeche(self) -> None:
+        """Schreibt in einen Wegwerfordner, nicht in den echten /config/zvg."""
+        import os
+        ordner = Path(self.verzeichnis.name) / "konfig"
+        alt = os.environ.get("ZVG_KONFIG_DIR")
+        os.environ["ZVG_KONFIG_DIR"] = str(ordner)
+        try:
+            self.server.RequestHandlerClass.dienst.k = konfig.lade("config.toml")
+            code, ziel = self._post("vorlage/erneuern/gemeinden.csv")
+        finally:
+            if alt is None:
+                os.environ.pop("ZVG_KONFIG_DIR", None)
+            else:
+                os.environ["ZVG_KONFIG_DIR"] = alt
+        self.assertEqual(code, 303)
+        self.assertEqual(ziel, "/laeufe")
+        self.assertTrue((ordner / "gemeinden.csv").exists())
+
+    def test_unbekannte_vorlage_wird_abgewiesen(self) -> None:
+        code, _ = self._post("vorlage/erneuern/../../etc/passwd")
+        self.assertIn(code, (303, 404))
+
     def test_unbekannter_weg_ist_404(self) -> None:
         self.assertEqual(self._post("gibtsnicht")[0], 404)
 

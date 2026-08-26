@@ -845,8 +845,40 @@ das erzeugt einen neuen Regelstand und zeigt, welche Ablehnungen kippen.</p>
 <th>Beginn</th><th>Status</th><th class="zahl">Gesichtet</th><th class="zahl">Neu</th>
 <th class="zahl">Treffer</th><th class="zahl">Handprüfung</th><th class="zahl">Abgelehnt</th>
 <th class="zahl">Dauer</th><th>Meldung</th></tr></thead><tbody>{rumpf}</tbody></table></div>"""
+        diagnosekarte = f"""<div class="karte">
+  <h3 style="margin-top:0">Diagnosebericht</h3>
+  <p style="margin:0 0 10px">Prüft, was läuft und was fehlt, und sammelt die
+  Warnungen und Fehler seit dem Start. Zum Weitergeben gedacht – an den
+  Entwickler oder in ein Gespräch mit einem Sprachmodell.</p>
+  <a class="knopf stark" href="{e(seite.url("diagnose"))}" download="zvg-diagnose.md">Bericht ansehen</a>
+  <a class="knopf" href="{e(seite.url("diagnose/voll"))}" download="zvg-diagnose-voll.md">Mit Objektstichprobe</a>
+  <p style="font-size:13px;color:var(--tinte-leise);margin:10px 0 0">
+  Der Bericht enthält <strong>keine</strong> Zugangsschlüssel und keine Tokens –
+  nur den Vermerk, ob sie gesetzt sind. Aktenzeichen und Orte sind öffentliche
+  Gerichtsdaten; die Stichprobe zeigt sie trotzdem nur auf ausdrücklichen Wunsch.
+  Auf der Kommandozeile: <code>python3 diagnose.py --voll</code></p>
+</div>
+<details><summary>Mitgelieferte Vorlagen einspielen</summary>
+<p style="font-size:13.5px;margin:10px 0">Dateien unter <code>{e(str(self.k("ablage.konfig_dir")))}</code>
+werden von einem Update <strong>absichtlich nie</strong> überschrieben – sonst
+gingen eigene Änderungen verloren. Der Preis: wer früh installiert hat, behält
+eine veraltete Fassung, ohne es zu merken. Hier lässt sie sich einspielen; die
+bisherige wird daneben gesichert, nicht weggeworfen. Der Diagnosebericht sagt,
+ob es sich lohnt.</p>
+<form method="post" action="{e(seite.url("vorlage/erneuern/gemeinden.csv"))}"
+      style="display:inline">
+  <button class="knopf" type="submit">gemeinden.csv einspielen</button></form>
+<form method="post" action="{e(seite.url("vorlage/erneuern/config.toml"))}"
+      style="display:inline;margin-left:6px">
+  <button class="knopf" type="submit">config.toml einspielen</button></form>
+<p style="font-size:13px;color:var(--offen);margin:10px 0 0">
+<strong>Achtung bei config.toml:</strong> das setzt dein Regelwerk auf die
+Auslieferungsfassung zurück und erzeugt beim nächsten Start einen neuen
+Regelstand.</p>
+</details>"""
+
         return seite.rahmen(
-            "Läufe", inhalt,
+            "Läufe", diagnosekarte + inhalt,
             unterzeile="Ein Suchlauf, der still scheitert, ist schlimmer als keiner – "
                        "er erzeugt den Eindruck, es gäbe nichts.",
         )
@@ -1227,6 +1259,25 @@ class Griff(BaseHTTPRequestHandler):
             self._weiter(self._zurueck(f"objekt/{objekt_id}"))
             return
 
+        # -- Mitgelieferte Vorlage einspielen --------------------------------
+        if pfad.startswith("vorlage/erneuern/"):
+            name = pfad.rsplit("/", 1)[1]
+            if name not in ("gemeinden.csv", "config.toml"):
+                self.dienst.meldung = f"Unbekannte Vorlage: {name}"
+            else:
+                import konfig as konfig_modul
+                ziel, sicherung = konfig_modul.vorlage_erneuern(
+                    str(k("ablage.konfig_dir")), name)
+                self.dienst.meldung = (
+                    f"{name} eingespielt nach {ziel}. Die bisherige Fassung liegt "
+                    f"als {sicherung.name} daneben. "
+                    + ("Ein Neustart des Add-ons übernimmt die neuen Werte."
+                       if name == "config.toml"
+                       else "Der nächste Lauf benutzt die neuen Einwohnerzahlen.")
+                )
+            self._weiter(self._zurueck("laeufe"))
+            return
+
         # -- Dossier ablegen -------------------------------------------------
         if pfad.startswith("dossier/") and pfad.endswith("/ablegen"):
             objekt_id = int(pfad.split("/")[1])
@@ -1318,6 +1369,12 @@ class Griff(BaseHTTPRequestHandler):
             self._dossier(int(pfad.split("/", 1)[1]))
         elif pfad.startswith("kontext/"):
             self._kontext(int(pfad.split("/", 1)[1]))
+        elif pfad in ("diagnose", "diagnose.md", "diagnose/voll"):
+            import diagnose as diagnose_modul
+            text = diagnose_modul.erzeuge(
+                self.dienst.k, self.dienst.ablage, voll=pfad.endswith("voll")
+            )
+            self._sende(text.encode("utf-8"), "text/markdown; charset=utf-8")
         elif pfad == "karte.md":
             self._sende(
                 markdown_karte(self.dienst.k, self.dienst.ablage).encode("utf-8"),

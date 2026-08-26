@@ -1,0 +1,246 @@
+"""Tests fuer den Diagnosebericht.
+
+Der wichtigste Teil ist die Verdeckung: der Bericht ist zum WEITERGEBEN
+gedacht. Kommt darin ein Zugangsschluessel vor, ist er verbrannt.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+import db
+import diagnose
+import konfig
+
+
+def lade() -> konfig.Konfig:
+    return konfig.lade("config.toml")
+
+
+class TestVerdeckung(unittest.TestCase):
+    """Was nach einem Schluessel aussieht, wird ersetzt."""
+
+    def test_anthropic_schluessel(self) -> None:
+        text = diagnose.verdecke("Fehler mit sk-ant-api03-AbCdEf123456789012345")
+        self.assertNotIn("sk-ant", text)
+        self.assertIn("«verdeckt»", text)
+
+    def test_bearer_token(self) -> None:
+        text = diagnose.verdecke("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abcdefgh")
+        self.assertNotIn("eyJhbGciOiJIUzI1NiJ9", text)
+
+    def test_lange_hexkette(self) -> None:
+        text = diagnose.verdecke("token " + "a1b2c3d4" * 6)
+        self.assertNotIn("a1b2c3d4a1b2c3d4", text)
+
+    def test_schluessel_wert_paare(self) -> None:
+        for roh in ("api_key=geheim123", "TOKEN: abcdef", "password = hunter2"):
+            with self.subTest(roh=roh):
+                self.assertIn("«verdeckt»", diagnose.verdecke(roh))
+
+    def test_harmloser_text_bleibt(self) -> None:
+        text = "Verkehrswert 17.000 EUR, Aktenzeichen 3 K 25/24"
+        self.assertEqual(diagnose.verdecke(text), text)
+
+    def test_leerer_text(self) -> None:
+        self.assertEqual(diagnose.verdecke(""), "")
+
+
+class TestProtokollring(unittest.TestCase):
+    def setUp(self) -> None:
+        self.ring = diagnose.Protokollring(groesse=5)
+        self.protokoll = logging.getLogger("zvg.probe.ring")
+        self.protokoll.addHandler(self.ring)
+        self.protokoll.setLevel(logging.DEBUG)
+
+    def tearDown(self) -> None:
+        self.protokoll.removeHandler(self.ring)
+
+    def test_warnungen_und_fehler_werden_behalten(self) -> None:
+        self.protokoll.warning("etwas stimmt nicht")
+        self.protokoll.error("etwas ist kaputt")
+        self.assertEqual(len(self.ring.eintraege), 2)
+        self.assertEqual(self.ring.eintraege[-1]["stufe"], "ERROR")
+
+    def test_info_wird_nicht_behalten(self) -> None:
+        """Der Ring ist fuer Warnungen und Fehler, nicht fuer den Betrieb."""
+        self.protokoll.info("alles gut")
+        self.assertEqual(len(self.ring.eintraege), 0)
+
+    def test_ring_laeuft_ueber(self) -> None:
+        for nummer in range(12):
+            self.protokoll.warning("Meldung %d", nummer)
+        self.assertEqual(len(self.ring.eintraege), 5)
+        self.assertIn("11", self.ring.eintraege[-1]["text"])
+
+    def test_ausnahmen_werden_mitgeschrieben(self) -> None:
+        try:
+            raise ValueError("etwas ging schief")
+        except ValueError:
+            self.protokoll.exception("beim Lauf")
+        self.assertIn("spur", self.ring.eintraege[-1])
+        self.assertIn("etwas ging schief", self.ring.eintraege[-1]["spur"])
+
+    def test_auch_im_protokoll_wird_verdeckt(self) -> None:
+        self.protokoll.error("Aufruf mit sk-ant-api03-GeheimGeheim12345678")
+        self.assertNotIn("sk-ant", self.ring.eintraege[-1]["text"])
+
+    def test_einhaengen_ist_nur_einmal(self) -> None:
+        wurzel = logging.getLogger()
+        vorher = list(wurzel.handlers)
+        try:
+            diagnose.ring_einhaengen()
+            diagnose.ring_einhaengen()
+            self.assertEqual(wurzel.handlers.count(diagnose.RING), 1)
+        finally:
+            wurzel.handlers = vorher
+
+
+class TestBericht(unittest.TestCase):
+    def setUp(self) -> None:
+        self.k = lade()
+        self.verzeichnis = tempfile.TemporaryDirectory()
+        self.ablage = db.Ablage(Path(self.verzeichnis.name) / "t.sqlite3")
+        self.ablage.regelstand_sichern(self.k.regelstand())
+
+    def tearDown(self) -> None:
+        self.ablage.schliessen()
+        self.verzeichnis.cleanup()
+
+    def test_bericht_entsteht_auch_bei_leerer_ablage(self) -> None:
+        text = diagnose.erzeuge(self.k, self.ablage)
+        self.assertIn("# Diagnosebericht ZVG-Assistent", text)
+        self.assertIn("## Selbstprüfung", text)
+
+    def test_alle_abschnitte_vorhanden(self) -> None:
+        text = diagnose.erzeuge(self.k, self.ablage)
+        for abschnitt in ("Selbstprüfung", "Bestand", "Status der Objekte",
+                          "Ablehnungen nach Regel", "Was am häufigsten fehlt",
+                          "Aufgabenlage", "Referenzwerte", "Regelstände",
+                          "Letzte Läufe", "Warnungen und Fehler seit dem Start"):
+            with self.subTest(abschnitt=abschnitt):
+                self.assertIn(f"## {abschnitt}", text)
+
+    def test_der_schluessel_steht_nie_im_bericht(self) -> None:
+        """Der Bericht ist zum Weitergeben. Ein Schluessel darin ist verbrannt."""
+        geheim = "sk-ant-api03-DiesIstEinGeheimerSchluessel1234567890"
+        alt = os.environ.get("ANTHROPIC_API_KEY")
+        os.environ["ANTHROPIC_API_KEY"] = geheim
+        try:
+            text = diagnose.erzeuge(self.k, self.ablage, voll=True)
+        finally:
+            if alt is None:
+                os.environ.pop("ANTHROPIC_API_KEY", None)
+            else:
+                os.environ["ANTHROPIC_API_KEY"] = alt
+
+        self.assertNotIn(geheim, text)
+        self.assertNotIn("sk-ant", text)
+        # Dass er gesetzt IST, darf drinstehen - das ist die Information.
+        self.assertIn("ANTHROPIC_API_KEY", text)
+
+    def test_supervisor_token_steht_nie_im_bericht(self) -> None:
+        geheim = "a1b2c3d4e5f6" * 8
+        alt = os.environ.get("SUPERVISOR_TOKEN")
+        os.environ["SUPERVISOR_TOKEN"] = geheim
+        try:
+            text = diagnose.erzeuge(self.k, self.ablage)
+        finally:
+            if alt is None:
+                os.environ.pop("SUPERVISOR_TOKEN", None)
+            else:
+                os.environ["SUPERVISOR_TOKEN"] = alt
+        self.assertNotIn(geheim, text)
+
+    def test_kontaktadresse_wird_nur_angedeutet(self) -> None:
+        import os as os_modul
+        alt = os_modul.environ.get("ZVG_KONTAKT")
+        os_modul.environ["ZVG_KONTAKT"] = "maxmustermann@example.org"
+        try:
+            k = lade()
+            text = diagnose.erzeuge(k, self.ablage)
+        finally:
+            if alt is None:
+                os_modul.environ.pop("ZVG_KONTAKT", None)
+            else:
+                os_modul.environ["ZVG_KONTAKT"] = alt
+        self.assertNotIn("maxmustermann", text)
+        self.assertIn("ma…@example.org", text)
+
+    def test_beispieladresse_ist_ein_fehler(self) -> None:
+        """Ohne echte Kontaktadresse wird nicht abgerufen - das muss auffallen."""
+        text = diagnose.erzeuge(self.k, self.ablage)
+        self.assertIn("Kontaktadresse", text)
+
+    def test_stichprobe_nur_auf_wunsch(self) -> None:
+        knapp = diagnose.erzeuge(self.k, self.ablage, voll=False)
+        voll = diagnose.erzeuge(self.k, self.ablage, voll=True)
+        self.assertNotIn("## Objektstichprobe", knapp)
+        self.assertIn("## Objektstichprobe", voll)
+
+    def test_protokoll_landet_im_bericht(self) -> None:
+        ring = diagnose.Protokollring()
+        protokoll = logging.getLogger("zvg.probe.bericht")
+        protokoll.addHandler(ring)
+        try:
+            protokoll.error("Der Lauf ist an Seite 3 abgebrochen")
+        finally:
+            protokoll.removeHandler(ring)
+        text = diagnose.erzeuge(self.k, self.ablage, ring=ring)
+        self.assertIn("an Seite 3 abgebrochen", text)
+
+    def test_fehler_stehen_ganz_oben(self) -> None:
+        text = diagnose.erzeuge(self.k, self.ablage)
+        kopf = text.split("## Selbstprüfung")[0]
+        self.assertTrue("Fehler" in kopf or "Hinweis" in kopf)
+
+    def test_kaputte_konfiguration_bricht_den_bericht_nicht(self) -> None:
+        """Gerade wenn etwas kaputt ist, muss der Bericht entstehen."""
+        self.ablage.verbindung.execute("DROP TABLE aufgabe")
+        self.ablage.verbindung.commit()
+        text = diagnose.erzeuge(self.k, self.ablage)
+        self.assertIn("# Diagnosebericht", text)
+
+
+class TestVorlageErneuern(unittest.TestCase):
+    """Die Vorlage wird nie ueberschrieben - ausser der Nutzer will es."""
+
+    def setUp(self) -> None:
+        self.verzeichnis = tempfile.TemporaryDirectory()
+        self.ordner = Path(self.verzeichnis.name)
+
+    def tearDown(self) -> None:
+        self.verzeichnis.cleanup()
+
+    def test_einspielen_sichert_die_alte_fassung(self) -> None:
+        alt = self.ordner / "gemeinden.csv"
+        alt.write_text("ort;einwohner\nAltbestand;1\n", encoding="utf-8")
+
+        ziel, sicherung = konfig.vorlage_erneuern(self.ordner, "gemeinden.csv")
+        self.assertEqual(ziel, alt)
+        self.assertTrue(sicherung.exists(), "Die bisherige Fassung fehlt.")
+        self.assertIn("Altbestand", sicherung.read_text(encoding="utf-8"))
+        self.assertIn("Destatis", ziel.read_text(encoding="utf-8"))
+
+    def test_ohne_vorhandene_datei_geht_es_auch(self) -> None:
+        ziel, _ = konfig.vorlage_erneuern(self.ordner, "gemeinden.csv")
+        self.assertTrue(ziel.exists())
+
+    def test_unbekannte_vorlage_wird_abgewiesen(self) -> None:
+        with self.assertRaises(konfig.KonfigFehler):
+            konfig.vorlage_erneuern(self.ordner, "gibtsnicht.csv")
+
+    def test_zweimal_einspielen_ueberschreibt_die_sicherung_nicht(self) -> None:
+        (self.ordner / "gemeinden.csv").write_text("erste\n", encoding="utf-8")
+        _, erste = konfig.vorlage_erneuern(self.ordner, "gemeinden.csv")
+        _, zweite = konfig.vorlage_erneuern(self.ordner, "gemeinden.csv")
+        self.assertNotEqual(erste, zweite)
+        self.assertIn("erste", erste.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()
