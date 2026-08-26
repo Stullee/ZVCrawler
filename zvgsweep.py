@@ -1,0 +1,525 @@
+"""Der Suchlauf.
+
+Sichtet taeglich die Trefferlisten der fuenf Bundeslaender, wendet das
+Regelwerk an, legt Objekte, Bewertungen und Aufgaben ab und meldet den
+Stand an Home Assistant.
+
+Anstand und Recht (Paragraph 13):
+  - Ein Abruf alle 1,5 Sekunden (sweep.abstand_sekunden).
+  - Echter User-Agent mit Kontaktadresse aus den Optionen.
+  - robots.txt wird VOR dem ersten Lauf geprueft und respektiert.
+    Untersagt sie den Zugriff, bricht der Lauf ab und sagt es.
+  - Nur oeffentlich zugaengliche Trefferlisten und die frei angehaengten
+    PDFs. Keine Premium-Inhalte.
+  - Alle Ergebnisse bleiben lokal.
+
+Aufruf ohne Home Assistant:
+    python3 zvgsweep.py --einmal
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import logging
+import sys
+import time
+import urllib.error
+import urllib.request
+import urllib.robotparser
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import urljoin, urlparse
+
+import aufgaben as aufgaben_modul
+import konfig
+import parse
+import regeln
+from db import Ablage, jetzt
+from git_ablage import GitAblage
+from ha_client import HomeAssistant
+from konfig import Konfig
+from regeln import Herkunft, Objekt, Status
+
+log = logging.getLogger("zvg.sweep")
+
+
+class RobotsVerbot(Exception):
+    """robots.txt untersagt den Zugriff. Es wird nicht weitergebaut."""
+
+
+@dataclass
+class Ergebnis:
+    gesichtet: int = 0
+    neu: int = 0
+    treffer: int = 0
+    beobachten: int = 0
+    abgelehnt: int = 0
+    handpruefung: int = 0
+    neue_treffer: list[dict[str, Any]] = field(default_factory=list)
+    fehler: list[str] = field(default_factory=list)
+    dauer: float = 0.0
+
+
+# ---------------------------------------------------------------------------
+#  Abruf
+# ---------------------------------------------------------------------------
+
+
+class Abrufer:
+    """HTTP-Abruf mit Abstand, Kennung und robots.txt-Pruefung."""
+
+    def __init__(self, k: Konfig) -> None:
+        self.k = k
+        self.abstand = float(k("sweep.abstand_sekunden"))
+        self.zeitgrenze = float(k("sweep.zeitueberschreitung", 30))
+        kontakt = str(k("sweep.kontakt"))
+        self.user_agent = str(k("sweep.user_agent")).replace("{kontakt}", kontakt)
+        self.zuletzt = 0.0
+        self._robots: dict[str, urllib.robotparser.RobotFileParser] = {}
+
+    def _warten(self) -> None:
+        vergangen = time.monotonic() - self.zuletzt
+        if vergangen < self.abstand:
+            time.sleep(self.abstand - vergangen)
+        self.zuletzt = time.monotonic()
+
+    def robots_erlaubt(self, url: str) -> bool:
+        """Prueft robots.txt. Nicht erreichbar -> als erlaubt gewertet.
+
+        Eine fehlende robots.txt ist keine Untersagung; eine erreichbare,
+        die 'Disallow' sagt, sehr wohl.
+        """
+        if not self.k("sweep.robots_pruefen", True):
+            return True
+        teile = urlparse(url)
+        wurzel = f"{teile.scheme}://{teile.netloc}"
+        leser = self._robots.get(wurzel)
+        if leser is None:
+            leser = urllib.robotparser.RobotFileParser()
+            leser.set_url(urljoin(wurzel, "/robots.txt"))
+            try:
+                self._warten()
+                anfrage = urllib.request.Request(
+                    urljoin(wurzel, "/robots.txt"), headers={"User-Agent": self.user_agent}
+                )
+                with urllib.request.urlopen(anfrage, timeout=self.zeitgrenze) as antwort:
+                    leser.parse(antwort.read().decode("utf-8", "replace").splitlines())
+            except urllib.error.HTTPError as fehler:
+                if fehler.code in (401, 403):
+                    log.warning("robots.txt von %s ist gesperrt (%s) - Zugriff gilt als "
+                                "untersagt", wurzel, fehler.code)
+                    leser.disallow_all = True
+                else:
+                    leser.allow_all = True      # 404: keine robots.txt, kein Verbot
+            except (urllib.error.URLError, OSError, TimeoutError) as fehler:
+                log.warning("robots.txt von %s nicht abrufbar (%s) - es wird "
+                            "vorsichtshalber weitergemacht", wurzel, fehler)
+                leser.allow_all = True
+            self._robots[wurzel] = leser
+        return leser.can_fetch(self.user_agent, url)
+
+    def hole(self, url: str) -> str:
+        """Ruft eine Seite ab. Verstoss gegen robots.txt -> RobotsVerbot."""
+        if not self.robots_erlaubt(url):
+            raise RobotsVerbot(
+                f"robots.txt von {urlparse(url).netloc} untersagt den Abruf von {url}. "
+                "Der Lauf wird abgebrochen."
+            )
+        self._warten()
+        anfrage = urllib.request.Request(url, headers={
+            "User-Agent": self.user_agent,
+            "Accept": "text/html,application/xhtml+xml",
+            "Accept-Language": "de-DE,de;q=0.9",
+        })
+        with urllib.request.urlopen(anfrage, timeout=self.zeitgrenze) as antwort:
+            rohdaten = antwort.read()
+        return rohdaten.decode("utf-8", "replace")
+
+
+# ---------------------------------------------------------------------------
+#  Gemeinden
+# ---------------------------------------------------------------------------
+
+
+def lade_gemeinden(pfad: str | Path) -> dict[str, tuple[int | None, str]]:
+    """Einwohnerzahlen je Gemeinde. Fehlt der Ort, bleibt er None.
+
+    Gibt {ort_klein: (einwohner, quelle)} zurueck. Die Quelle wird
+    mitgefuehrt, damit ungepruefte Vorlagewerte in der Oberflaeche als
+    solche erkennbar sind.
+    """
+    tabelle: dict[str, tuple[int | None, str]] = {}
+    datei = Path(pfad)
+    if not datei.exists():
+        log.warning("gemeinden.csv nicht gefunden (%s) - B.6 bleibt ueberall offen", datei)
+        return tabelle
+    with open(datei, newline="", encoding="utf-8-sig") as quelle:
+        # Kommentarzeilen wegwerfen - die Kopfzeile der Datei erklaert, wie
+        # aus der ungepruesften Vorlage eine belegte Tabelle wird.
+        zeilen = [z for z in quelle if not z.lstrip().startswith("#") and z.strip()]
+    if not zeilen:
+        return tabelle
+    trenner = ";" if zeilen[0].count(";") >= zeilen[0].count(",") else ","
+    if True:
+        for zeile in csv.DictReader(zeilen, delimiter=trenner):
+            ort = (zeile.get("ort") or "").strip()
+            if not ort:
+                continue
+            roh = (zeile.get("einwohner") or "").strip()
+            try:
+                einwohner = int(roh.replace(".", "").replace(" ", "")) if roh else None
+            except ValueError:
+                einwohner = None
+            tabelle[ort.lower()] = (einwohner, (zeile.get("quelle") or "").strip())
+    return tabelle
+
+
+# ---------------------------------------------------------------------------
+#  Der Lauf
+# ---------------------------------------------------------------------------
+
+
+class Sweep:
+    def __init__(self, k: Konfig, ablage: Ablage) -> None:
+        self.k = k
+        self.ablage = ablage
+        self.abrufer = Abrufer(k)
+        self.ha = HomeAssistant(k)
+        self.git = GitAblage(k)
+        konfig_dir = Path(str(k("ablage.konfig_dir")))
+        gemeindedatei = konfig_dir / "gemeinden.csv"
+        if not gemeindedatei.exists():
+            gemeindedatei = Path(__file__).with_name("gemeinden.csv")
+        self.gemeinden = lade_gemeinden(gemeindedatei)
+
+    # -- Adressen ------------------------------------------------------------
+
+    def listen_url(self, land: str, seite: int = 1) -> str:
+        basis = str(self.k("sweep.quellen.basis")).rstrip("/")
+        code = self.k(f"sweep.quellen.landcode.{land}")
+        pfad = f"{basis}/zwangsversteigerungen/{code}/{land}"
+        return pfad if seite <= 1 else f"{pfad}?page={seite}"
+
+    # -- Ein Land ------------------------------------------------------------
+
+    def sichte_land(self, land: str) -> list[dict[str, Any]]:
+        """Blaettert ein Bundesland durch, bis nichts Neues mehr kommt."""
+        gefunden: list[dict[str, Any]] = []
+        gesehen: set[str] = set()
+        max_seiten = int(self.k("sweep.max_seiten", 40))
+
+        for seite in range(1, max_seiten + 1):
+            url = self.listen_url(land, seite)
+            try:
+                html = self.abrufer.hole(url)
+            except RobotsVerbot:
+                raise
+            except (urllib.error.HTTPError, urllib.error.URLError, OSError, TimeoutError) as fehler:
+                log.warning("%s Seite %d nicht abrufbar: %s", land, seite, fehler)
+                break
+
+            eintraege = parse.parse_liste(html, land)
+            if not eintraege:
+                break
+
+            neu_auf_seite = 0
+            for eintrag in eintraege:
+                kennung = f"{eintrag.get('aktenzeichen')}|{eintrag.get('ort')}"
+                if kennung in gesehen:
+                    continue
+                gesehen.add(kennung)
+                gefunden.append(eintrag)
+                neu_auf_seite += 1
+
+            log.info("%s Seite %d: %d Objekte (%d neu)", land, seite, len(eintraege), neu_auf_seite)
+            if neu_auf_seite == 0:
+                break
+
+        return gefunden
+
+    # -- Umformung -----------------------------------------------------------
+
+    def zu_objekt(self, eintrag: dict[str, Any]) -> tuple[Objekt, dict[str, str]]:
+        """Baut aus einem Trefferlisteneintrag ein Objekt.
+
+        Falle 1: Aus der Detailseite werden NUR die auswertbaren Abschnitte
+        uebernommen; der KI-Analyse-Block ist teilweise Attrappe.
+        Falle 3: 'Sonstiges' als Objektart ist wertlos.
+        Falle 4: aufgehobene Termine werden markiert.
+        """
+        roh = " ".join(str(eintrag.get(f) or "") for f in ("titel", "roh", "objektart"))
+        muster = [str(m).lower() for m in self.k("kanal.muster_aufgehoben")]
+        aufgehoben = any(m in roh.lower() for m in muster) or None
+
+        ort = eintrag.get("ort")
+        einwohner, gemeindequelle = self.gemeinden.get((ort or "").lower(), (None, ""))
+
+        objekt = Objekt(
+            aktenzeichen=eintrag.get("aktenzeichen") or "",
+            land=eintrag.get("land") or "",
+            ort=ort,
+            plz=eintrag.get("plz"),
+            strasse=eintrag.get("strasse"),
+            objektart=eintrag.get("objektart"),
+            gericht=eintrag.get("gericht"),
+            url=eintrag.get("url"),
+            termin=eintrag.get("termin"),
+            verkehrswert=eintrag.get("verkehrswert"),
+            flaeche=eintrag.get("flaeche"),
+            aufgehoben=aufgehoben,
+            einwohner=einwohner,
+            zustandstext=eintrag.get("roh"),
+        )
+
+        quellen: dict[str, str] = {}
+        for feld in ("ort", "plz", "strasse", "objektart", "gericht", "url", "termin",
+                     "verkehrswert", "flaeche"):
+            if getattr(objekt, feld, None) is not None:
+                quellen[feld] = Herkunft.TREFFERLISTE.value
+        if einwohner is not None:
+            quellen["einwohner"] = (
+                Herkunft.VORLAGE.value if "ungeprueft" in gemeindequelle.lower()
+                else Herkunft.HAND.value
+            )
+        objekt.quellen = {feld: Herkunft(wert) for feld, wert in quellen.items()}
+        return objekt, quellen
+
+    # -- Ganzer Lauf ---------------------------------------------------------
+
+    def lauf(self, laender: list[str] | None = None) -> Ergebnis:
+        beginn = time.monotonic()
+        ergebnis = Ergebnis()
+        laender = laender or [str(x) for x in self.k("sweep.laender")]
+
+        stand = self.k.regelstand()
+        regelstand_id, regelstand_neu = self.ablage.regelstand_sichern(stand)
+        if regelstand_neu:
+            kippend = self.ablage.kippende_ablehnungen(regelstand_id)
+            if kippend:
+                log.warning(
+                    "Neuer Regelstand %s: %d frueher abgelehnte Objekte sind neu zu pruefen.",
+                    stand.datei_hash[:12], len(kippend),
+                )
+
+        lauf_id = self.ablage.lauf_beginnen(regelstand_id)
+        self.git.anlegen()
+
+        try:
+            for land in laender:
+                try:
+                    eintraege = self.sichte_land(land)
+                except RobotsVerbot as verbot:
+                    ergebnis.fehler.append(str(verbot))
+                    raise
+                for eintrag in eintraege:
+                    ergebnis.gesichtet += 1
+                    self._verarbeite(eintrag, regelstand_id, ergebnis)
+
+            ergebnis.dauer = time.monotonic() - beginn
+            self.ablage.lauf_beenden(
+                lauf_id, status="fertig", gesichtet=ergebnis.gesichtet, neu=ergebnis.neu,
+                abgelehnt=ergebnis.abgelehnt, handpruefung=ergebnis.handpruefung,
+                treffer=ergebnis.treffer, dauer=ergebnis.dauer,
+                meldung="; ".join(ergebnis.fehler)[:2000],
+            )
+            self.melde(ergebnis, fehlerhaft=False)
+            self.git.sichern(
+                f"Lauf {date.today().isoformat()}: {ergebnis.gesichtet} gesichtet, "
+                f"{ergebnis.neu} neu, {ergebnis.treffer} Treffer"
+            )
+        except Exception as fehler:      # noqa: BLE001 - jeder Abbruch muss gemeldet werden
+            ergebnis.dauer = time.monotonic() - beginn
+            meldung = f"{type(fehler).__name__}: {fehler}"
+            ergebnis.fehler.append(meldung)
+            log.exception("Lauf abgebrochen")
+            self.ablage.lauf_beenden(
+                lauf_id, status="fehler", gesichtet=ergebnis.gesichtet,
+                dauer=ergebnis.dauer, meldung=meldung[:2000],
+            )
+            # Der letzte Sensor ist nicht optional: ein Suchlauf, der still
+            # scheitert, ist schlimmer als keiner.
+            self.melde(ergebnis, fehlerhaft=True, meldung=meldung)
+            raise
+
+        return ergebnis
+
+    def _verarbeite(self, eintrag: dict[str, Any], regelstand_id: int, ergebnis: Ergebnis) -> None:
+        objekt, quellen = self.zu_objekt(eintrag)
+        if not objekt.aktenzeichen:
+            return
+
+        felder = {
+            "aktenzeichen": objekt.aktenzeichen, "land": objekt.land, "ort": objekt.ort,
+            "plz": objekt.plz, "strasse": objekt.strasse, "objektart": objekt.objektart,
+            "gericht": objekt.gericht, "url": objekt.url, "verkehrswert": objekt.verkehrswert,
+            "flaeche": objekt.flaeche, "aufgehoben": objekt.aufgehoben,
+            "einwohner": objekt.einwohner, "zustandstext": objekt.zustandstext,
+            "pdf_links": eintrag.get("pdf_links") or [],
+        }
+        objekt_id, war_neu = self.ablage.objekt_sichern(felder, quellen)
+        if war_neu:
+            ergebnis.neu += 1
+
+        untergrenze, belegt = self.ablage.marktuntergrenze(objekt.ort)
+        bewertung = regeln.bewerte(
+            objekt, self.k, marktuntergrenze=untergrenze, marktuntergrenze_belegt=belegt
+        )
+        self.ablage.bewertung_sichern(objekt_id, bewertung, regelstand_id)
+
+        if bewertung.status is Status.TREFFER:
+            ergebnis.treffer += 1
+            if war_neu:
+                ergebnis.neue_treffer.append({
+                    "az": objekt.aktenzeichen, "ort": objekt.ort,
+                    "vw": objekt.verkehrswert, "hoechstgebot": bewertung.hoechstgebot,
+                    "bindende_grenze": bewertung.bindende_grenze,
+                    "termin": objekt.termin, "url": objekt.url,
+                })
+        elif bewertung.status is Status.BEOBACHTEN:
+            ergebnis.beobachten += 1
+        elif bewertung.status is Status.UNVOLLSTAENDIG:
+            ergebnis.handpruefung += 1
+        else:
+            ergebnis.abgelehnt += 1
+
+        if eintrag.get("termin"):
+            with self.ablage.schreiben() as verbindung:
+                verbindung.execute(
+                    "INSERT OR IGNORE INTO termin (objekt_id, datum, gericht) VALUES (?,?,?)",
+                    (objekt_id, str(eintrag.get("termin")), objekt.gericht),
+                )
+            neue = aufgaben_modul.erzeuge(
+                self.k,
+                objekt={"aktenzeichen": objekt.aktenzeichen, "ort": objekt.ort,
+                        "gericht": objekt.gericht},
+                status=bewertung.status.value,
+                termin=eintrag.get("termin"),
+            )
+            aufgaben_modul.sichern(self.ablage, objekt_id, neue)
+
+    # -- Meldung an Home Assistant -------------------------------------------
+
+    def melde(self, ergebnis: Ergebnis, *, fehlerhaft: bool, meldung: str = "") -> None:
+        """Setzt die Sensoren. Fehlt Home Assistant, passiert schlicht nichts."""
+        if not self.ha.verfuegbar:
+            log.info("Home Assistant nicht angebunden (%s) - keine Sensoren gesetzt", self.ha.grund())
+            return
+
+        self.ha.binaersensor_lauf_fehlerhaft(fehlerhaft, meldung)
+        if fehlerhaft:
+            if self.k("homeassistant.benachrichtigen_bei_fehler", True):
+                self.ha.benachrichtige(
+                    "ZVG-Lauf fehlgeschlagen",
+                    f"Der Suchlauf wurde abgebrochen: {meldung[:500]}\n\n"
+                    "Bis zur Klaerung sind die angezeigten Zahlen veraltet.",
+                )
+            return
+
+        treffer = self.ablage.alle(
+            "SELECT o.aktenzeichen AS az, o.ort, o.verkehrswert AS vw, o.url,"
+            "       b.hoechstgebot, b.bindende_grenze, t.datum AS termin"
+            "  FROM bewertung b JOIN objekt o ON o.id = b.objekt_id"
+            "  LEFT JOIN termin t ON t.objekt_id = o.id"
+            " WHERE b.status = 'treffer' AND b.id IN"
+            "       (SELECT max(id) FROM bewertung GROUP BY objekt_id)"
+            " ORDER BY b.hoechstgebot DESC LIMIT 50"
+        )
+        offen = self.ablage.alle(
+            "SELECT o.aktenzeichen AS az, o.ort, o.verkehrswert AS vw"
+            "  FROM bewertung b JOIN objekt o ON o.id = b.objekt_id"
+            " WHERE b.status = 'unvollstaendig' AND b.id IN"
+            "       (SELECT max(id) FROM bewertung GROUP BY objekt_id) LIMIT 50"
+        )
+        naechster = self.ablage.eine(
+            "SELECT t.datum, t.uhrzeit, o.aktenzeichen, o.ort FROM termin t"
+            "  JOIN objekt o ON o.id = t.objekt_id"
+            " WHERE t.datum >= ? ORDER BY t.datum LIMIT 1", date.today().isoformat()
+        )
+
+        self.ha.sensor_kandidaten(len(treffer), [dict(z) for z in treffer])
+        self.ha.sensor_offen(len(offen), [dict(z) for z in offen])
+        self.ha.sensor_naechster_termin(
+            _als_zeitstempel(naechster["datum"], naechster["uhrzeit"]) if naechster else None,
+            {"aktenzeichen": naechster["aktenzeichen"], "ort": naechster["ort"]} if naechster else None,
+        )
+        self.ha.sensor_letzter_lauf(jetzt(), {
+            "gesichtet": ergebnis.gesichtet, "neu": ergebnis.neu,
+            "abgelehnt": ergebnis.abgelehnt, "handpruefung": ergebnis.handpruefung,
+            "treffer": ergebnis.treffer, "dauer_sekunden": round(ergebnis.dauer, 1),
+        })
+        self.ha.binaersensor_neuer_treffer(bool(ergebnis.neue_treffer), ergebnis.neue_treffer)
+
+        if ergebnis.neue_treffer and self.k("homeassistant.benachrichtigen_bei_treffer", True):
+            zeilen = "\n".join(
+                f"- {t['az']} in {t.get('ort') or '?'}: Verkehrswert "
+                f"{t.get('vw') or '?'} EUR, Hoechstgebot {t.get('hoechstgebot') or '?'} EUR"
+                for t in ergebnis.neue_treffer[:5]
+            )
+            self.ha.benachrichtige(
+                f"{len(ergebnis.neue_treffer)} neuer ZVG-Treffer",
+                f"{zeilen}\n\nKein Gebot ohne Akteneinsicht.",
+            )
+
+
+def _als_zeitstempel(datum: str | None, uhrzeit: str | None) -> str | None:
+    if not datum:
+        return None
+    try:
+        tag = datetime.fromisoformat(str(datum)).date()
+    except ValueError:
+        return None
+    zeit = str(uhrzeit or "00:00")[:5]
+    try:
+        stunde, minute = (int(x) for x in zeit.split(":"))
+    except ValueError:
+        stunde, minute = 0, 0
+    return datetime(tag.year, tag.month, tag.day, stunde, minute).astimezone().isoformat()
+
+
+# ---------------------------------------------------------------------------
+#  Aufruf von der Kommandozeile
+# ---------------------------------------------------------------------------
+
+
+def main(argumente: list[str] | None = None) -> int:
+    zerleger = argparse.ArgumentParser(description="ZVG-Suchlauf")
+    zerleger.add_argument("--einmal", action="store_true", help="einen Lauf ausfuehren und beenden")
+    zerleger.add_argument("--konfig", default=None, help="Pfad zu config.toml")
+    zerleger.add_argument("--datenbank", default=None, help="Pfad zur SQLite-Datei")
+    zerleger.add_argument("--land", action="append", help="nur dieses Land (mehrfach moeglich)")
+    zerleger.add_argument("--ausfuehrlich", action="store_true")
+    werte = zerleger.parse_args(argumente)
+
+    logging.basicConfig(
+        level=logging.DEBUG if werte.ausfuehrlich else logging.INFO,
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+    )
+
+    k = konfig.lade(werte.konfig)
+    ablage = Ablage(werte.datenbank or str(k("ablage.datenbank")))
+    sweep = Sweep(k, ablage)
+    try:
+        ergebnis = sweep.lauf(werte.land)
+    except RobotsVerbot as verbot:
+        print(f"\nABBRUCH: {verbot}\n", file=sys.stderr)
+        print("robots.txt ist zu respektieren. Es wird nicht weitergebaut.", file=sys.stderr)
+        return 2
+    except Exception as fehler:   # noqa: BLE001
+        print(f"\nLauf fehlgeschlagen: {fehler}", file=sys.stderr)
+        return 1
+    finally:
+        ablage.schliessen()
+
+    print(
+        f"Gesichtet {ergebnis.gesichtet}, neu {ergebnis.neu}, Treffer {ergebnis.treffer}, "
+        f"beobachten {ergebnis.beobachten}, Handpruefung {ergebnis.handpruefung}, "
+        f"abgelehnt {ergebnis.abgelehnt} in {ergebnis.dauer:.1f} s"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

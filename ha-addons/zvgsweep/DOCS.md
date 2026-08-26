@@ -1,0 +1,139 @@
+# ZVG-Assistent
+
+Sichtet täglich Zwangsversteigerungstermine in Sachsen, Sachsen-Anhalt,
+Thüringen, Brandenburg und Mecklenburg-Vorpommern, liest Exposé-PDFs aus
+und rechnet gegen ein festes Regelwerk.
+
+> **Diese Anwendung entscheidet nichts.** Hausgeld, Abteilung II und die
+> WEG-Protokolle stehen ausschließlich im Verkehrswertgutachten, das meist
+> nur vor Ort beim Amtsgericht einzusehen ist. Das bleibt Handarbeit.
+>
+> **Kein Gebot ohne Akteneinsicht.**
+
+## Bevor du anfängst
+
+1. **Kontaktadresse eintragen.** Ohne sie startet zwar die Oberfläche, es
+   wird aber nichts abgerufen. Ein Abruf ohne Kontaktadresse im User-Agent
+   wäre unanständig — und `robots.txt` wird ohnehin vor jedem Lauf geprüft
+   und respektiert.
+2. **Add-on starten.** Beim ersten Start entstehen
+   `/config/zvg/config.toml` und `/config/zvg/gemeinden.csv` als Vorlagen.
+3. **`gemeinden.csv` ersetzen.** Die mitgelieferten Einwohnerzahlen sind
+   ausdrücklich **nicht belegt** und nur gerundete Größenordnungen. Die
+   Kopfzeile der Datei erklärt, wie du daraus mit dem amtlichen
+   Gemeindeverzeichnis eine belegte Tabelle machst.
+4. **Panel öffnen.** In der Seitenleiste erscheint **ZVG**.
+
+## Optionen
+
+| Option | Bedeutung |
+|---|---|
+| `laufzeit` | Uhrzeit des täglichen Laufs, `HH:MM`. Der Lauf lässt sich jederzeit von Hand auslösen. |
+| `laender` | Welche Bundesländer gesichtet werden. |
+| `kontakt` | E-Mail-Adresse für den User-Agent. **Pflicht**, sonst wird nicht abgerufen. |
+| `llm_aktiv` | Schaltet die Auswertung von Gutachten-PDFs durch das Sprachmodell ein. Siehe *Datenschutz*. |
+| `anthropic_api_key` | Schlüssel für die Anthropic-API. Nur nötig, wenn `llm_aktiv` an ist. |
+| `protokollstufe` | `debug` schaltet ausführliche Protokolle ein. |
+
+**Die Schwellenwerte stehen bewusst nicht hier**, sondern in
+`/config/zvg/config.toml` — Kassengrenze, Nebenkostensätze, Sanierungspuffer,
+Renditeziel und die Regeln B.1 bis B.10. Der Grund: nur eine Änderung an
+dieser Datei erzeugt einen neuen **Regelstand** mit Datum und Prüfsumme, und
+nur so ist später beantwortbar, welche Fassung galt, als ein Objekt abgelehnt
+wurde. Eine Regeländerung ist eine Konfigurationsänderung.
+
+## Datenschutz
+
+Ist `llm_aktiv` **aus** (Voreinstellung), verlässt **nichts** das Haus außer
+den Abrufen der öffentlichen Trefferlisten und der frei angehängten PDFs.
+
+Ist `llm_aktiv` **an**, werden Gutachtentexte und — bei Bild-PDFs ohne
+Textebene — die PDFs selbst an die Anthropic-API übertragen, damit die Felder
+ausgelesen werden können, die die Suchmuster nicht finden. Alles Übrige bleibt
+lokal. Der Schlüssel wird nur in der Umgebung gehalten, nie in `config.toml`
+geschrieben.
+
+## Sensoren
+
+Das Add-on setzt diese Entitäten über den Supervisor-Proxy:
+
+| Entität | Zustand |
+|---|---|
+| `sensor.zvg_kandidaten` | Anzahl Treffer, Attribut `objekte` mit höchstens zehn Einträgen |
+| `sensor.zvg_offen` | Anzahl Objekte in der Handprüfung |
+| `sensor.zvg_naechster_termin` | Zeitstempel, `device_class: timestamp` |
+| `sensor.zvg_letzter_lauf` | Zeitstempel mit Kennzahlen des Laufs |
+| `binary_sensor.zvg_neuer_treffer` | `on`, wenn ein neuer Treffer dazugekommen ist |
+| `binary_sensor.zvg_lauf_fehlerhaft` | `on`, wenn ein Lauf abgebrochen ist |
+
+**Der letzte ist nicht optional.** Ein Suchlauf, der still scheitert, ist
+schlimmer als keiner — er erzeugt den Eindruck, es gäbe nichts.
+
+### Recorder entlasten
+
+Die Attribute landen in der Recorder-Datenbank. Empfohlen:
+
+```yaml
+recorder:
+  exclude:
+    entities:
+      - sensor.zvg_kandidaten
+      - sensor.zvg_offen
+```
+
+### Karte fürs normale Dashboard
+
+Ohne HACS, mit einer Markdown-Karte:
+
+```yaml
+type: markdown
+content: >-
+  {{ states('sensor.zvg_kandidaten') }} Treffer,
+  {{ states('sensor.zvg_offen') }} in der Handprüfung.
+  Letzter Lauf: {{ states('sensor.zvg_letzter_lauf') }}.
+
+
+  **Kein Gebot ohne Akteneinsicht.**
+```
+
+Eine fertig gerenderte Fassung liefert das Add-on unter `/karte.md`.
+
+## Lauf von Hand auslösen
+
+- **Knopf** in der Oberfläche, oben auf der Ranking-Seite.
+- **Webhook** für Automationen: `POST` auf `/webhook/lauf`.
+
+## Wo was liegt
+
+| Pfad | Inhalt |
+|---|---|
+| `/config/zvg/config.toml` | Regelwerk und Schwellenwerte. Wird von einem Update **nie** überschrieben. |
+| `/config/zvg/gemeinden.csv` | Einwohnerzahlen für Regel B.6. |
+| `/config/zvg/dokumente/` | Stammdokumente als Markdown. |
+| `/config/zvg/.git` | Selbsttätige Commits nach jedem Lauf und jeder Regeländerung. |
+| `/data/zvg.sqlite3` | Objekte, Bewertungen, Aufgaben, Läufe. |
+| `/share/zvg/` | Berichte und Dossiers. |
+
+## Ohne Home Assistant
+
+Die Anwendung ist ein gewöhnlicher Docker-Dienst; das Add-on ist nur die
+Verpackung. Ohne Supervisor:
+
+```bash
+docker run -d --name zvgsweep -p 8099:8099 \
+  -v "$PWD/zvg-konfig:/config/zvg" \
+  -v "$PWD/zvg-daten:/data" \
+  -v "$PWD/zvg-berichte:/share/zvg" \
+  -e ZVG_KONTAKT="deine@adresse.example" \
+  ghcr.io/stullee/zvgsweep:latest
+```
+
+## Nach einem Update
+
+Der Dockerfile des Add-ons ist auf einen **Commit** festgenagelt, nicht auf
+einen Zweignamen — sonst könnte „Neu starten" stillschweigend eine alte
+Docker-Schicht wiederverwenden. Nach neuen Commits:
+
+1. `ZVG_COMMIT` im Dockerfile auf die neue Kennung setzen,
+2. `version` in `config.yaml` erhöhen,
+3. in Home Assistant **„Neu erstellen"** drücken, nicht nur „Neu starten".

@@ -1,0 +1,166 @@
+# gemeinden.csv - Einwohnerzahlen fuer Regel B.6 (>= 15.000 Einwohner)
+#
+# ACHTUNG: Diese Vorlage ist NICHT BELEGT. Die Zahlen sind gerundete
+# Groessenordnungen und dienen nur dazu, dass B.6 im Auslieferungszustand
+# ueberhaupt etwas pruefen kann. Die Anwendung fuehrt jeden Eintrag mit
+# quelle "Vorlage ungeprueft" als Herkunft VORLAGE, also als nicht belegt,
+# und weist in der Oberflaeche darauf hin.
+#
+# So wird daraus eine belegte Tabelle:
+#   1. Beim Statistischen Bundesamt den Gemeindeverzeichnis-Auszug
+#      GV100AD (oder GV-ISys) herunterladen - amtliche Einwohnerzahlen,
+#      Stand jeweils 31.12.
+#   2. Spalten ort;einwohner;land;quelle;stand befuellen, quelle auf
+#      "Destatis GV100AD" und stand auf das Stichtagsdatum setzen.
+#   3. Datei nach /config/zvg/gemeinden.csv legen. Ein Update des Add-ons
+#      ueberschreibt sie nicht.
+#
+# Ein hier fehlender Ort fuehrt NIE zur Ablehnung. B.6 bleibt dann offen
+# und das Objekt geht in die Handpruefung (Grundsatz 1).
+ort;einwohner;land;quelle;stand
+Leipzig;616000;sachsen;Vorlage ungeprueft;
+Dresden;563000;sachsen;Vorlage ungeprueft;
+Chemnitz;247000;sachsen;Vorlage ungeprueft;
+Zwickau;87000;sachsen;Vorlage ungeprueft;
+Plauen;64000;sachsen;Vorlage ungeprueft;
+Goerlitz;56000;sachsen;Vorlage ungeprueft;
+Görlitz;56000;sachsen;Vorlage ungeprueft;
+Freital;39000;sachsen;Vorlage ungeprueft;
+Freiberg;41000;sachsen;Vorlage ungeprueft;
+Pirna;39000;sachsen;Vorlage ungeprueft;
+Bautzen;38000;sachsen;Vorlage ungeprueft;
+Radebeul;34000;sachsen;Vorlage ungeprueft;
+Hoyerswerda;31000;sachsen;Vorlage ungeprueft;
+Riesa;30000;sachsen;Vorlage ungeprueft;
+Meissen;28000;sachsen;Vorlage ungeprueft;
+Meißen;28000;sachsen;Vorlage ungeprueft;
+Grimma;28000;sachsen;Vorlage ungeprueft;
+Markkleeberg;25000;sachsen;Vorlage ungeprueft;
+Zittau;24000;sachsen;Vorlage ungeprueft;
+Delitzsch;24000;sachsen;Vorlage ungeprueft;
+Limbach-Oberfrohna;24000;sachsen;Vorlage ungeprueft;
+Doebeln;23000;sachsen;Vorlage ungeprueft;
+Döbeln;23000;sachsen;Vorlage ungeprueft;
+Glauchau;22000;sachsen;Vorlage ungeprueft;
+Werdau;20000;sachsen;Vorlage ungeprueft;
+Coswig;20000;sachsen;Vorlage ungeprueft;
+Aue-Bad Schlema;20000;sachsen;Vorlage ungeprueft;
+Annaberg-Buchholz;19000;sachsen;Vorlage ungeprueft;
+Torgau;19000;sachsen;Vorlage ungeprueft;
+Borna;19000;sachsen;Vorlage ungeprueft;
+Crimmitschau;18000;sachsen;Vorlage ungeprueft;
+Schkeuditz;18000;sachsen;Vorlage ungeprueft;
+Radeberg;18000;sachsen;Vorlage ungeprueft;
+Auerbach;17000;sachsen;Vorlage ungeprueft;
+Marienberg;16000;sachsen;Vorlage ungeprueft;
+Schwarzenberg;16000;sachsen;Vorlage ungeprueft;
+Heidenau;16000;sachsen;Vorlage ungeprueft;
+Reichenbach;16000;sachsen;Vorlage ungeprueft;
+Wurzen;16000;sachsen;Vorlage ungeprueft;
+Weisswasser;15000;sachsen;Vorlage ungeprueft;
+Weißwasser;15000;sachsen;Vorlage ungeprueft;
+Markranstaedt;15000;sachsen;Vorlage ungeprueft;
+Magdeburg;239000;sachsen-anhalt;Vorlage ungeprueft;
+Halle;242000;sachsen-anhalt;Vorlage ungeprueft;
+Halle (Saale);242000;sachsen-anhalt;Vorlage ungeprueft;
+Dessau-Rosslau;79000;sachsen-anhalt;Vorlage ungeprueft;
+Dessau-Roßlau;79000;sachsen-anhalt;Vorlage ungeprueft;
+Wittenberg;45000;sachsen-anhalt;Vorlage ungeprueft;
+Lutherstadt Wittenberg;45000;sachsen-anhalt;Vorlage ungeprueft;
+Halberstadt;41000;sachsen-anhalt;Vorlage ungeprueft;
+Weissenfels;39000;sachsen-anhalt;Vorlage ungeprueft;
+Weißenfels;39000;sachsen-anhalt;Vorlage ungeprueft;
+Stendal;39000;sachsen-anhalt;Vorlage ungeprueft;
+Bitterfeld-Wolfen;38000;sachsen-anhalt;Vorlage ungeprueft;
+Merseburg;34000;sachsen-anhalt;Vorlage ungeprueft;
+Bernburg;32000;sachsen-anhalt;Vorlage ungeprueft;
+Naumburg;32000;sachsen-anhalt;Vorlage ungeprueft;
+Schoenebeck;30000;sachsen-anhalt;Vorlage ungeprueft;
+Schönebeck;30000;sachsen-anhalt;Vorlage ungeprueft;
+Sangerhausen;25000;sachsen-anhalt;Vorlage ungeprueft;
+Koethen;25000;sachsen-anhalt;Vorlage ungeprueft;
+Köthen;25000;sachsen-anhalt;Vorlage ungeprueft;
+Zeitz;27000;sachsen-anhalt;Vorlage ungeprueft;
+Aschersleben;27000;sachsen-anhalt;Vorlage ungeprueft;
+Quedlinburg;24000;sachsen-anhalt;Vorlage ungeprueft;
+Burg;22000;sachsen-anhalt;Vorlage ungeprueft;
+Salzwedel;23000;sachsen-anhalt;Vorlage ungeprueft;
+Haldensleben;19000;sachsen-anhalt;Vorlage ungeprueft;
+Wernigerode;32000;sachsen-anhalt;Vorlage ungeprueft;
+Thale;17000;sachsen-anhalt;Vorlage ungeprueft;
+Oschersleben;19000;sachsen-anhalt;Vorlage ungeprueft;
+Eisleben;23000;sachsen-anhalt;Vorlage ungeprueft;
+Lutherstadt Eisleben;23000;sachsen-anhalt;Vorlage ungeprueft;
+Gardelegen;22000;sachsen-anhalt;Vorlage ungeprueft;
+Zerbst;20000;sachsen-anhalt;Vorlage ungeprueft;
+Erfurt;214000;thueringen;Vorlage ungeprueft;
+Jena;111000;thueringen;Vorlage ungeprueft;
+Gera;92000;thueringen;Vorlage ungeprueft;
+Weimar;65000;thueringen;Vorlage ungeprueft;
+Gotha;45000;thueringen;Vorlage ungeprueft;
+Nordhausen;41000;thueringen;Vorlage ungeprueft;
+Eisenach;42000;thueringen;Vorlage ungeprueft;
+Suhl;36000;thueringen;Vorlage ungeprueft;
+Muehlhausen;36000;thueringen;Vorlage ungeprueft;
+Mühlhausen;36000;thueringen;Vorlage ungeprueft;
+Altenburg;31000;thueringen;Vorlage ungeprueft;
+Arnstadt;27000;thueringen;Vorlage ungeprueft;
+Ilmenau;36000;thueringen;Vorlage ungeprueft;
+Saalfeld;27000;thueringen;Vorlage ungeprueft;
+Rudolstadt;22000;thueringen;Vorlage ungeprueft;
+Sondershausen;20000;thueringen;Vorlage ungeprueft;
+Sonneberg;23000;thueringen;Vorlage ungeprueft;
+Greiz;20000;thueringen;Vorlage ungeprueft;
+Meiningen;24000;thueringen;Vorlage ungeprueft;
+Apolda;21000;thueringen;Vorlage ungeprueft;
+Poessneck;12000;thueringen;Vorlage ungeprueft;
+Pößneck;12000;thueringen;Vorlage ungeprueft;
+Schmalkalden;19000;thueringen;Vorlage ungeprueft;
+Bad Salzungen;20000;thueringen;Vorlage ungeprueft;
+Zeulenroda-Triebes;16000;thueringen;Vorlage ungeprueft;
+Leinefelde-Worbis;19000;thueringen;Vorlage ungeprueft;
+Heilbad Heiligenstadt;17000;thueringen;Vorlage ungeprueft;
+Potsdam;187000;brandenburg;Vorlage ungeprueft;
+Cottbus;98000;brandenburg;Vorlage ungeprueft;
+Brandenburg an der Havel;72000;brandenburg;Vorlage ungeprueft;
+Frankfurt (Oder);57000;brandenburg;Vorlage ungeprueft;
+Oranienburg;45000;brandenburg;Vorlage ungeprueft;
+Falkensee;44000;brandenburg;Vorlage ungeprueft;
+Eberswalde;40000;brandenburg;Vorlage ungeprueft;
+Koenigs Wusterhausen;38000;brandenburg;Vorlage ungeprueft;
+Königs Wusterhausen;38000;brandenburg;Vorlage ungeprueft;
+Bernau bei Berlin;40000;brandenburg;Vorlage ungeprueft;
+Fuerstenwalde;32000;brandenburg;Vorlage ungeprueft;
+Fürstenwalde;32000;brandenburg;Vorlage ungeprueft;
+Schwedt;29000;brandenburg;Vorlage ungeprueft;
+Strausberg;27000;brandenburg;Vorlage ungeprueft;
+Hennigsdorf;27000;brandenburg;Vorlage ungeprueft;
+Neuruppin;31000;brandenburg;Vorlage ungeprueft;
+Rathenow;24000;brandenburg;Vorlage ungeprueft;
+Senftenberg;23000;brandenburg;Vorlage ungeprueft;
+Luckenwalde;21000;brandenburg;Vorlage ungeprueft;
+Prenzlau;19000;brandenburg;Vorlage ungeprueft;
+Wittenberge;17000;brandenburg;Vorlage ungeprueft;
+Guben;16000;brandenburg;Vorlage ungeprueft;
+Forst;18000;brandenburg;Vorlage ungeprueft;
+Finsterwalde;16000;brandenburg;Vorlage ungeprueft;
+Spremberg;22000;brandenburg;Vorlage ungeprueft;
+Teltow;28000;brandenburg;Vorlage ungeprueft;
+Werder (Havel);27000;brandenburg;Vorlage ungeprueft;
+Ludwigsfelde;27000;brandenburg;Vorlage ungeprueft;
+Rostock;209000;mecklenburg-vorpommern;Vorlage ungeprueft;
+Schwerin;96000;mecklenburg-vorpommern;Vorlage ungeprueft;
+Neubrandenburg;64000;mecklenburg-vorpommern;Vorlage ungeprueft;
+Stralsund;59000;mecklenburg-vorpommern;Vorlage ungeprueft;
+Greifswald;59000;mecklenburg-vorpommern;Vorlage ungeprueft;
+Wismar;43000;mecklenburg-vorpommern;Vorlage ungeprueft;
+Guestrow;29000;mecklenburg-vorpommern;Vorlage ungeprueft;
+Güstrow;29000;mecklenburg-vorpommern;Vorlage ungeprueft;
+Waren (Mueritz);21000;mecklenburg-vorpommern;Vorlage ungeprueft;
+Waren (Müritz);21000;mecklenburg-vorpommern;Vorlage ungeprueft;
+Neustrelitz;20000;mecklenburg-vorpommern;Vorlage ungeprueft;
+Parchim;18000;mecklenburg-vorpommern;Vorlage ungeprueft;
+Ludwigslust;12000;mecklenburg-vorpommern;Vorlage ungeprueft;
+Anklam;12000;mecklenburg-vorpommern;Vorlage ungeprueft;
+Bergen auf Ruegen;13000;mecklenburg-vorpommern;Vorlage ungeprueft;
+Ribnitz-Damgarten;15000;mecklenburg-vorpommern;Vorlage ungeprueft;

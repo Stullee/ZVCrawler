@@ -74,8 +74,13 @@ MUSTER_PREIS = re.compile(r"(?P<preis>" + PREIS_TEIL + r")\s*(?:€|EUR|Euro)", 
 # Aktenzeichen ohne angeklebten Preis. Belegte Formen aus den vier Exposes:
 #   "0003 K 0025-2024" | "24 K 291/24" | "3 K 25 / 24" | "K 2/25" | "K 34/25"
 # Die fuehrende Abteilungsnummer fehlt bei manchen Gerichten ganz.
+# Dieses Muster ist nur ein Tuersteher: es entscheidet, ob ein Linktext
+# ueberhaupt wie ein Aktenzeichen aussieht. Die Trennung von Aktenzeichen und
+# angeklebtem Preis macht zerlege_preis. Deshalb darf hier hinter der
+# Jahreszahl noch etwas stehen - genau das ist bei
+# "0003 K 0025-202417.000 €" der Fall.
 MUSTER_AZ = re.compile(
-    r"(?:(?<=\s)|^)(?P<az>(?:\d{1,4}\s*)?[A-Z]{1,3}\s*\d{1,4}\s*[-/]\s*(?:19|20)?\d{2})(?![\d])"
+    r"(?:(?<=\s)|^)(?P<az>(?:\d{1,4}\s*)?[A-Z]{1,3}\s*\d{1,4}\s*[-/]\s*\d{2,})"
 )
 
 

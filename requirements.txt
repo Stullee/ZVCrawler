@@ -1,0 +1,5 @@
+# Die Anwendung laeuft mit der Standardbibliothek.
+# Das einzige Fremdpaket ist der Anthropic-Client fuer den Gutachtenleser
+# und die Dossier-Fliesstexte. Ohne ihn arbeitet der Gutachtenleser nur mit
+# den Suchmustern - alles Uebrige bleibt unveraendert lauffaehig.
+anthropic>=1.0,<2

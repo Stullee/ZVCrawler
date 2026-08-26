@@ -63,6 +63,41 @@ class Konfig:
         self.daten = daten
         self.pfad = pfad
         self.datei_hash = pruefsumme(pfad)
+        self.ueberschrieben: list[str] = []
+        self._aus_umgebung()
+
+    def _aus_umgebung(self) -> None:
+        """Uebernimmt die wenigen Werte, die das Add-on als Option fuehrt.
+
+        Nur Betriebsgroessen - Uhrzeit, Laender, Kontaktadresse, Modellschalter.
+        SCHWELLENWERTE WERDEN NIE aus der Umgebung gesetzt: sie gehoeren in
+        config.toml, weil nur dort ihre Aenderung einen neuen Regelstand
+        erzeugt (Grundsatz 3 und Paragraph 12).
+
+        Die Pruefsumme bleibt die der DATEI - eine geaenderte Add-on-Option
+        ist kein neuer Regelstand.
+        """
+        umgebung = (
+            ("ZVG_LAUFZEIT", ("sweep", "laufzeit"), str),
+            ("ZVG_KONTAKT", ("sweep", "kontakt"), str),
+            ("ZVG_LAENDER", ("sweep", "laender"), _liste),
+            ("ZVG_LLM_AKTIV", ("llm", "aktiv"), _wahrheit),
+            ("ZVG_PORT", ("web", "port"), int),
+            ("ZVG_DATENBANK", ("ablage", "datenbank"), str),
+        )
+        for name, pfad, wandler in umgebung:
+            roh = os.environ.get(name)
+            if roh is None or roh.strip() in ("", "null"):
+                continue
+            try:
+                wert = wandler(roh)
+            except (TypeError, ValueError):
+                continue
+            knoten = self.daten
+            for teil in pfad[:-1]:
+                knoten = knoten.setdefault(teil, {})
+            knoten[pfad[-1]] = wert
+            self.ueberschrieben.append(".".join(pfad))
 
     # -- Zugriff ------------------------------------------------------------
 
@@ -158,6 +193,14 @@ def landkuerzel(land: str | None) -> str:
     if schluessel in LANDKUERZEL:
         return LANDKUERZEL[schluessel]
     raise KonfigFehler(f"Unbekanntes Bundesland: {land!r}")
+
+
+def _liste(roh: str) -> list[str]:
+    return [teil.strip() for teil in roh.replace(";", ",").split(",") if teil.strip()]
+
+
+def _wahrheit(roh: str) -> bool:
+    return roh.strip().lower() in ("1", "true", "wahr", "ja", "yes", "on")
 
 
 def pruefsumme(pfad: Path) -> str:

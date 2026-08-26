@@ -1,0 +1,94 @@
+# ---------------------------------------------------------------------------
+#  ZVG-Assistent - Home-Assistant-Add-on
+#
+#  Das Schema ist gegen den Supervisor-Quellcode geprueft
+#  (supervisor/apps/validate.py, supervisor/apps/const.py,
+#   supervisor/docker/app.py) und nicht aus einem Beispiel abgeschrieben.
+#
+#  WICHTIG - der Schluessel map: hat sich geaendert:
+#    type: config      mountet HOME ASSISTANTS Konfigurationsordner nach
+#                      /config. VERALTET.
+#    type: app_config  mountet den EIGENEN Konfigurationsordner des Add-ons
+#                      nach /config. Das ist der heutige Weg und der hier
+#                      benutzte. Aus anderen Add-ons - etwa dem File Editor -
+#                      ist er unter /addon_configs/<slug>/ erreichbar.
+#    type: homeassistant_config  mountet HA-Konfiguration nach /homeassistant.
+#
+#  Ebenfalls seit Supervisor 2026.07 veraltet:
+#    addons -> local_apps, addon_config -> app_config,
+#    all_addon_configs -> all_app_configs
+# ---------------------------------------------------------------------------
+name: ZVG-Assistent
+version: "0.1.0"
+slug: zvgsweep
+description: >-
+  Sichtet taeglich Zwangsversteigerungstermine in Sachsen, Sachsen-Anhalt,
+  Thueringen, Brandenburg und Mecklenburg-Vorpommern, liest Expose-PDFs aus
+  und rechnet gegen ein festes Regelwerk. Entscheidet nichts.
+url: https://github.com/Stullee/ZVCrawler
+arch:
+  - aarch64
+  - amd64
+  - armv7
+
+init: false
+startup: application
+boot: auto
+
+# Oberflaeche in der Seitenleiste
+ingress: true
+ingress_port: 8099
+ingress_stream: false
+panel_icon: mdi:gavel
+panel_title: ZVG
+panel_admin: true
+
+# Sensoren ueber den Supervisor-Proxy, ohne eigenen Long-Lived Token
+homeassistant_api: true
+hassio_api: false
+
+# /config      -> Home Assistants Konfigurationsordner. Unsere Dateien liegen
+#                 darin unter /config/zvg/ - genau dort, wo der File-Editor und
+#                 Samba sie ohne Umweg zeigen. Der Schluessel path setzt den
+#                 Einhaengepunkt ausdruecklich auf /config; ohne ihn waere es
+#                 /homeassistant.
+#                 (Der veraltete Kurzschreibweise `config:rw` entspricht genau
+#                 diesem Eintrag. Wer die Dateien lieber vom HA-Ordner trennt,
+#                 nimmt stattdessen `type: app_config` - dann liegen sie unter
+#                 /addon_configs/zvgsweep/.)
+# /share/zvg   -> Berichte und Dossiers, fuer andere Add-ons lesbar.
+# /data        -> SQLite. Wird ohne Eintrag automatisch gemountet.
+map:
+  - type: homeassistant_config
+    read_only: false
+    path: /config
+  - type: share
+    read_only: false
+
+options:
+  laufzeit: "05:30"
+  laender:
+    - sachsen
+    - sachsen-anhalt
+    - thueringen
+    - brandenburg
+    - mecklenburg-vorpommern
+  kontakt: ""
+  llm_aktiv: false
+  anthropic_api_key: ""
+  protokollstufe: info
+
+schema:
+  # Uhrzeit des taeglichen Laufs, HH:MM
+  laufzeit: match(^([01][0-9]|2[0-3]):[0-5][0-9]$)
+  laender:
+    - list(sachsen|sachsen-anhalt|thueringen|brandenburg|mecklenburg-vorpommern)
+  # Echte Kontaktadresse fuer den User-Agent (Paragraph 13 des Projektauftrags).
+  # Ohne sie startet der Dienst, laeuft aber nicht los.
+  kontakt: email?
+  # Schaltet die Auswertung von Gutachten-PDFs durch das Sprachmodell ein.
+  # ACHTUNG: Dabei werden Gutachtentexte und - bei Bild-PDFs - die PDFs
+  # selbst an die Anthropic-API uebertragen. Alles andere bleibt lokal.
+  llm_aktiv: bool
+  anthropic_api_key: password?
+  protokollstufe: list(debug|info|warning|error)

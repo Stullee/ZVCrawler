@@ -446,6 +446,13 @@ def text_nicht_abgeschlossen(k: Konfig, *texte: str | None) -> bool:
 # ===========================================================================
 
 
+#: Objektfeld -> Datenbankspalte, wo die Namen auseinandergehen.
+FELD_ALIAS: dict[str, str] = {
+    "ist_miete_jahr": "ist_miete",
+    "hausgeld_monat": "hausgeld",
+}
+
+
 @dataclass
 class Objekt:
     """Ein Versteigerungsobjekt mit allen Feldern, die das Regelwerk braucht.
@@ -496,7 +503,16 @@ class Objekt:
     quellen: dict[str, Herkunft] = field(default_factory=dict)
 
     def herkunft(self, feld: str) -> Herkunft | None:
-        return self.quellen.get(feld)
+        """Herkunft eines Feldes.
+
+        Datenbankspalte und Objektfeld heissen nicht ueberall gleich
+        (ist_miete <-> ist_miete_jahr). Beide Schreibweisen werden erkannt,
+        damit eine belegte Herkunft nicht daran verlorengeht.
+        """
+        gefunden = self.quellen.get(feld)
+        if gefunden is None:
+            gefunden = self.quellen.get(FELD_ALIAS.get(feld, ""))
+        return gefunden
 
     @property
     def ist_wohnungseigentum(self) -> bool | None:
@@ -694,8 +710,9 @@ def bewerte(
                 f"Jahreskaltmiete {miete:,.0f} EUR - {mietweg} ({belegt.value}).".replace(",", ".")))
         elif miete:
             kaskade.append(_befund(k, "b3", Ergebnis.OFFEN,
-                f"Jahreskaltmiete {miete:,.0f} EUR aus {mietweg}, aber ohne belegte "
-                f"Herkunft.".replace(",", "."), fehlend=("Ist-Miete",)))
+                f"Jahreskaltmiete {miete:,.0f} EUR hergeleitet ({mietweg}), aber ohne "
+                f"belegte Herkunft. Wer die Zahl gesetzt hat, ist nicht festgehalten.".replace(",", "."),
+                fehlend=("Ist-Miete",)))
             fehlend.append("Ist-Miete (B.3)")
         else:
             kaskade.append(_befund(k, "b3", Ergebnis.OFFEN,

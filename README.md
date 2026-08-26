@@ -1,0 +1,148 @@
+# ZVG-Assistent
+
+Sichtet täglich Zwangsversteigerungstermine in Sachsen, Sachsen-Anhalt,
+Thüringen, Brandenburg und Mecklenburg-Vorpommern, liest Exposé-PDFs aus,
+rechnet gegen ein festes Regelwerk und führt Aufgaben, Referenzwerte und
+Entscheidungen.
+
+> **Sie entscheidet nichts.** Hausgeld, Abteilung II und die WEG-Protokolle
+> stehen ausschließlich im Verkehrswertgutachten, das meist nur vor Ort beim
+> Amtsgericht einzusehen ist. Das bleibt Handarbeit — und die Anwendung sagt
+> das auf jeder Seite.
+>
+> **Kein Gebot ohne Akteneinsicht.**
+
+## Die fünf Grundsätze
+
+1. **Fehlende Angaben führen nie zur Ablehnung.** Kein Verkehrswert, keine
+   Einwohnerzahl, keine Objektart → Status `unvollstaendig` und ab in die
+   Handprüfung. Wer Lücken als Nein liest, filtert den Kanal statt den Markt.
+2. **Nie raten.** Kein Feld wird geschätzt, interpoliert oder von einem
+   ähnlichen Objekt übernommen. Fehlt es, ist es `None`. Jede angezeigte Zahl
+   trägt ihre Herkunft.
+3. **Alle Schwellenwerte stehen in `config.toml`**, keiner im Code. Eine
+   Regeländerung ist eine Konfigurationsänderung.
+4. **Jede belegte Zahl schlägt jede geschätzte.**
+5. **Die Anwendung hängt nicht von Home Assistant ab.** Sie ist ein
+   gewöhnlicher Docker-Dienst mit eigener Oberfläche; das Add-on ist nur die
+   Verpackung. Alle HA-Aufrufe liegen gekapselt in `ha_client.py`.
+
+## Schnellstart
+
+### Als Home-Assistant-Add-on (HA OS oder Supervised)
+
+1. **Einstellungen → Add-ons → Add-on-Store → ⋮ → Repositories**, dann
+   `https://github.com/Stullee/ZVCrawler` hinzufügen.
+2. **ZVG-Assistent** installieren.
+3. Unter **Konfiguration** eine echte `kontakt`-Adresse eintragen. Ohne sie
+   startet die Oberfläche, es wird aber nichts abgerufen.
+4. Starten. In der Seitenleiste erscheint **ZVG**.
+
+Ausführlich: [`ha-addons/zvgsweep/DOCS.md`](ha-addons/zvgsweep/DOCS.md).
+
+### Ohne Home Assistant
+
+```bash
+docker build -t zvgsweep .
+docker run -d --name zvgsweep -p 8099:8099 \
+  -v "$PWD/zvg-konfig:/config/zvg" \
+  -v "$PWD/zvg-daten:/data" \
+  -v "$PWD/zvg-berichte:/share/zvg" \
+  -e ZVG_KONTAKT="deine@adresse.example" \
+  zvgsweep
+```
+
+Oder ganz ohne Docker — es genügt Python 3.11 und `poppler-utils`:
+
+```bash
+python3 dienst.py --konfig config.toml --datenbank ./zvg.sqlite3 --port 8099
+python3 zvgsweep.py --einmal            # ein Lauf, dann Schluss
+```
+
+## Aufbau
+
+| Datei | Rolle |
+|---|---|
+| `config.toml` | **Das Regelwerk.** Alle Schwellenwerte, keiner im Code. |
+| `konfig.py` | Lädt die Konfiguration, bildet die Prüfsumme, führt Regelstände. |
+| `regeln.py` | Rechenkern: GIK, Höchstgebot, Rendite, Bodenmiete, B.1 bis B.10. |
+| `parse.py` | Trefferliste (JSON zuerst, HTML als Rückfall) und die Suchmuster fürs Gutachten. |
+| `gutachten.py` | Phase 2: `pdftotext`, dann Muster, dann Modell — mit Zitatpflicht. |
+| `llm.py` | Anthropic-Schnittstelle. Gekapselt, abschaltbar. |
+| `db.py` | SQLite-Ablage mit `quelle_je_feld` und `ist_belegt`. |
+| `zvgsweep.py` | Der Suchlauf über die fünf Länder. |
+| `aufgaben.py` | Fristen, die sich aus Terminen ergeben. |
+| `dossier.py` | Terminsdossier als Markdown, dazu die Kontext-Ausgabe. |
+| `ha_client.py` | **Alle** Home-Assistant-Aufrufe — und nur hier. |
+| `git_ablage.py` | `/config/zvg` als Git-Repository mit selbsttätigen Commits. |
+| `web.py`, `stil.py` | Oberfläche. Serverseitig gerendert, kein Framework, kein Bauschritt. |
+| `dienst.py` | Der Dauerdienst: Oberfläche plus Zeitplan. |
+| `gemeinden.csv` | Einwohnerzahlen für B.6. **Ungeprüfte Vorlage** — ersetzen. |
+| `ha-addons/zvgsweep/` | Die Add-on-Verpackung. |
+| `exposes/` | Die Testexemplare für den Gutachtenleser. |
+
+## Das Regelwerk
+
+```
+Kassengrenze      40.000 € Eigenkapital − 9.000 € Mindestreserve = 31.000 €
+Nebenkosten       TH/ST: 7,0 % über 20.000 € · 7,5 % von 10–20.000 € · 7,9 % darunter
+                  Sachsen jeweils +0,5 PP (Grunderwerbsteuer 5,5 %)
+Hausgeldvorrecht  5 % des Verkehrswerts (§ 10 I Nr. 2 ZVG), nur bei Wohnungseigentum
+GIK               Gebot × (1 + Nebenkostensatz) + Sanierungspuffer + Hausgeldvorrecht
+Rendite           Jahreskaltmiete × (1 − b) ÷ GIK
+Sanierungspuffer  3.000 € · 6.000 € bei belegtem Stau · ×1,25 Denkmal
+                  ×2,0 wenn keine Innenbesichtigung stattfand
+§ 85a ZVG         im ersten Termin kein Zuschlag unter 5/10 des Verkehrswerts
+§ 74a ZVG         unter 7/10 kann ein nicht gedeckter Berechtigter die Versagung beantragen
+```
+
+**B.1 ist eine offene Entscheidung des Nutzers.** An vier belegten
+Datenpunkten (Hausgeld 4,27–6,28 €/m²) lehnt die Regel das gesamte
+Suchsegment ab, weil sie Hausgeld einschließlich umlagefähiger Heizkosten
+gegen die Kaltmiete stellt. Sie läuft deshalb als **Warnflagge**, nicht als
+Ausschluss — umstellbar in `config.toml` unter `[regeln.b1] modus`.
+
+## Tests
+
+```bash
+python3 -m unittest -v
+```
+
+120 Tests, nur Standardbibliothek. Darunter alle sieben von Hand
+nachgerechneten Fälle des Regelwerks (Altenburg, Chemnitz, Plauen, Görlitz,
+Greiz, Oschersleben, VW-Obergrenzen), die Trennung von Aktenzeichen und
+angeklebtem Preis, und die vier Exposés — **einschließlich der Fälle, in
+denen `None` das richtige Ergebnis ist.**
+
+Die erwarteten Werte in `test_regeln.py` sind von Hand nachgerechnet und
+belegt. **Sie werden nicht geändert.** Weicht der Code ab, ist der Code falsch.
+
+## Anstand und Recht
+
+Ein Abruf alle 1,5 Sekunden. Echter User-Agent mit Kontaktadresse aus den
+Optionen. **`robots.txt` wird vor jedem Lauf geprüft und respektiert** —
+untersagt sie den Zugriff, bricht der Lauf ab und sagt es. Nur öffentlich
+zugängliche Trefferlisten und die frei angehängten PDFs, keine
+Premium-Inhalte. Alle Ergebnisse bleiben lokal.
+
+**Ausnahme, wenn `[llm] aktiv = true`:** Dann werden Gutachtentexte und — bei
+Bild-PDFs ohne Textebene — die PDFs selbst an die Anthropic-API übertragen,
+um die Felder auszulesen, die die Suchmuster nicht finden. Voreinstellung im
+Add-on ist **aus**.
+
+## Was hier bewusst fehlt
+
+**Keinen Score und keine Ampelfarbe, die Kaufreife suggeriert.** Genau das
+machen die kommerziellen Anbieter, und genau da liegt ihr Fehler: Sie messen
+gegen den Verkehrswert — der in der Zwangsversteigerung bereits das Ergebnis
+der Mängelbewertung ist. Wer darauf eine Note setzt, misst den Mangel und
+nennt ihn Chance.
+
+Keine Gebotsautomatik, keine Erinnerungsketten mit Countdown-Charakter, keine
+Zahlungsvorgänge, keine Zugangsdaten, keine Korrespondenz mit Gerichten.
+Keine Weboberfläche nach außen, keine Datenweitergabe.
+
+## Haftungsausschluss
+
+Diese Anwendung ist eine Rechenhilfe, keine Beratung. Sie ersetzt weder die
+Akteneinsicht noch eine Rechts- oder Steuerberatung. Alle Angaben ohne Gewähr.
