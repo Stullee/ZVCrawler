@@ -20,7 +20,6 @@ Aufruf ohne Home Assistant:
 from __future__ import annotations
 
 import argparse
-import csv
 import logging
 import sys
 import time
@@ -34,6 +33,7 @@ from typing import Any
 from urllib.parse import urljoin, urlparse
 
 import aufgaben as aufgaben_modul
+import gemeinden
 import konfig
 import parse
 import regeln
@@ -144,37 +144,9 @@ class Abrufer:
 # ---------------------------------------------------------------------------
 
 
-def lade_gemeinden(pfad: str | Path) -> dict[str, tuple[int | None, str]]:
-    """Einwohnerzahlen je Gemeinde. Fehlt der Ort, bleibt er None.
-
-    Gibt {ort_klein: (einwohner, quelle)} zurueck. Die Quelle wird
-    mitgefuehrt, damit ungepruefte Vorlagewerte in der Oberflaeche als
-    solche erkennbar sind.
-    """
-    tabelle: dict[str, tuple[int | None, str]] = {}
-    datei = Path(pfad)
-    if not datei.exists():
-        log.warning("gemeinden.csv nicht gefunden (%s) - B.6 bleibt ueberall offen", datei)
-        return tabelle
-    with open(datei, newline="", encoding="utf-8-sig") as quelle:
-        # Kommentarzeilen wegwerfen - die Kopfzeile der Datei erklaert, wie
-        # aus der ungepruesften Vorlage eine belegte Tabelle wird.
-        zeilen = [z for z in quelle if not z.lstrip().startswith("#") and z.strip()]
-    if not zeilen:
-        return tabelle
-    trenner = ";" if zeilen[0].count(";") >= zeilen[0].count(",") else ","
-    if True:
-        for zeile in csv.DictReader(zeilen, delimiter=trenner):
-            ort = (zeile.get("ort") or "").strip()
-            if not ort:
-                continue
-            roh = (zeile.get("einwohner") or "").strip()
-            try:
-                einwohner = int(roh.replace(".", "").replace(" ", "")) if roh else None
-            except ValueError:
-                einwohner = None
-            tabelle[ort.lower()] = (einwohner, (zeile.get("quelle") or "").strip())
-    return tabelle
+def lade_gemeinden(pfad: str | Path) -> gemeinden.Verzeichnis:
+    """Laedt das Gemeindeverzeichnis. Duenne Huelle um gemeinden.lade."""
+    return gemeinden.lade(pfad)
 
 
 # ---------------------------------------------------------------------------
@@ -255,7 +227,10 @@ class Sweep:
         aufgehoben = any(m in roh.lower() for m in muster) or None
 
         ort = eintrag.get("ort")
-        einwohner, gemeindequelle = self.gemeinden.get((ort or "").lower(), (None, ""))
+        # Mehrdeutige Ortsnamen ("Neustadt") liefern None - dann bleibt B.6
+        # offen und das Objekt geht in die Handpruefung. Geraten wird nicht.
+        gemeinde = self.gemeinden.finde(ort, eintrag.get("land"))
+        einwohner = gemeinde.einwohner if gemeinde else None
 
         objekt = Objekt(
             aktenzeichen=eintrag.get("aktenzeichen") or "",
@@ -279,10 +254,9 @@ class Sweep:
                      "verkehrswert", "flaeche"):
             if getattr(objekt, feld, None) is not None:
                 quellen[feld] = Herkunft.TREFFERLISTE.value
-        if einwohner is not None:
+        if einwohner is not None and gemeinde is not None:
             quellen["einwohner"] = (
-                Herkunft.VORLAGE.value if "ungeprueft" in gemeindequelle.lower()
-                else Herkunft.HAND.value
+                Herkunft.AMTLICH.value if gemeinde.ist_belegt else Herkunft.VORLAGE.value
             )
         objekt.quellen = {feld: Herkunft(wert) for feld, wert in quellen.items()}
         return objekt, quellen

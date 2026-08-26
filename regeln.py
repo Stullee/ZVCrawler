@@ -36,6 +36,7 @@ class Herkunft(str, Enum):
     GUTACHTEN = "gutachten"
     TELEFON = "telefonauskunft"
     HAND = "handeintrag"
+    AMTLICH = "amtlich"            # amtliches Register, z. B. Destatis GV100AD
     VORLAGE = "vorlage_ungeprueft"   # z. B. gemeinden.csv im Auslieferungszustand
     GESCHAETZT = "geschaetzt"
 
@@ -47,6 +48,7 @@ class Herkunft(str, Enum):
             Herkunft.GUTACHTEN,
             Herkunft.TELEFON,
             Herkunft.HAND,
+            Herkunft.AMTLICH,
             Herkunft.TREFFERLISTE,
         )
 
@@ -61,6 +63,7 @@ class Herkunft(str, Enum):
             Herkunft.TELEFON: 4,
             Herkunft.HAND: 5,
             Herkunft.GUTACHTEN: 6,
+            Herkunft.AMTLICH: 7,
         }[self]
 
 

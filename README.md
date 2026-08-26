@@ -77,9 +77,33 @@ python3 zvgsweep.py --einmal            # ein Lauf, dann Schluss
 | `git_ablage.py` | `/config/zvg` als Git-Repository mit selbsttätigen Commits. |
 | `web.py`, `stil.py` | Oberfläche. Serverseitig gerendert, kein Framework, kein Bauschritt. |
 | `dienst.py` | Der Dauerdienst: Oberfläche plus Zeitplan. |
-| `gemeinden.csv` | Einwohnerzahlen für B.6. **Ungeprüfte Vorlage** — ersetzen. |
+| `gemeinden.csv` | Amtliche Einwohnerzahlen für B.6, 2.376 Gemeinden. |
+| `gemeinden_import.py` | Setzt das amtliche Verzeichnis (GV100AD) in `gemeinden.csv` um. |
 | `ha-addons/zvgsweep/` | Die Add-on-Verpackung. |
 | `exposes/` | Die Testexemplare für den Gutachtenleser. |
+
+## Einwohnerzahlen
+
+`gemeinden.csv` enthält 2.376 Gemeinden der fünf Suchbundesländer mit den
+**amtlichen** Einwohnerzahlen des Statistischen Bundesamtes (GV-ISys, Auszug
+GV100AD, Gebietsstand 31.08.2026). Die Anwendung führt sie als Herkunft
+`amtlich` und weist sie als belegt aus.
+
+Neuen Gebietsstand einspielen:
+
+```bash
+python3 gemeinden_import.py amtlich/GV100AD_<datum>.txt
+```
+
+Ein **fehlender** Ort führt nie zur Ablehnung — B.6 bleibt offen und das
+Objekt geht in die Handprüfung. Dasselbe bei **mehrdeutigen** Namen:
+„Neustadt" gibt es mehrfach, und geraten wird nicht.
+
+Die Schreibweisen der Trefferlisten weichen vom Register ab; der Nachschlag
+erkennt `Chemnitz` ↔ `Chemnitz, Stadt`, `Goerlitz` ↔ `Görlitz`,
+`Halle` ↔ `Halle (Saale)`, `Wittenberg` ↔ `Lutherstadt Wittenberg`. Umlaute
+werden dabei **nicht** gefaltet, sondern in beiden Schreibweisen geführt —
+eine Faltung `ue → u` machte aus *Plauen* ein *Plaun*.
 
 ## Das Regelwerk
 

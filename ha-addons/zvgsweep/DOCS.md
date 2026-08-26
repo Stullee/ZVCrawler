@@ -18,11 +18,13 @@ und rechnet gegen ein festes Regelwerk.
    und respektiert.
 2. **Add-on starten.** Beim ersten Start entstehen
    `/config/zvg/config.toml` und `/config/zvg/gemeinden.csv` als Vorlagen.
-3. **`gemeinden.csv` ersetzen.** Die mitgelieferten Einwohnerzahlen sind
-   ausdrücklich **nicht belegt** und nur gerundete Größenordnungen. Die
-   Kopfzeile der Datei erklärt, wie du daraus mit dem amtlichen
-   Gemeindeverzeichnis eine belegte Tabelle machst.
-4. **Panel öffnen.** In der Seitenleiste erscheint **ZVG**.
+3. **Panel öffnen.** In der Seitenleiste erscheint **ZVG**.
+
+`/config/zvg/gemeinden.csv` enthält bereits die amtlichen Einwohnerzahlen
+des Statistischen Bundesamtes (GV100AD, Gebietsstand 31.08.2026) für alle
+2.376 Gemeinden der fünf Suchbundesländer. Bei neuem Gebietsstand die
+GV100AD-Datei herunterladen und `python3 gemeinden_import.py <datei>`
+laufen lassen; die erzeugte Datei nach `/config/zvg/` legen.
 
 ## Optionen
 
@@ -108,7 +110,7 @@ Eine fertig gerenderte Fassung liefert das Add-on unter `/karte.md`.
 | Pfad | Inhalt |
 |---|---|
 | `/config/zvg/config.toml` | Regelwerk und Schwellenwerte. Wird von einem Update **nie** überschrieben. |
-| `/config/zvg/gemeinden.csv` | Einwohnerzahlen für Regel B.6. |
+| `/config/zvg/gemeinden.csv` | Amtliche Einwohnerzahlen für Regel B.6. |
 | `/config/zvg/dokumente/` | Stammdokumente als Markdown. |
 | `/config/zvg/.git` | Selbsttätige Commits nach jedem Lauf und jeder Regeländerung. |
 | `/data/zvg.sqlite3` | Objekte, Bewertungen, Aufgaben, Läufe. |
