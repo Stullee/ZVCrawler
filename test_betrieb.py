@@ -237,3 +237,111 @@ class TestDurchstich(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFehlendeEinstellungInDerOberflaeche(unittest.TestCase):
+    """Ein fehlender Schwellenwert darf keine Seite mit einem Traceback
+    erschlagen. Belegter Fall: der Dossier-Aufruf lief in einen
+    KonfigFehler, weil [dossier] in der ausgelieferten Erstfassung noch
+    nicht vorkam."""
+
+    ERSTFASSUNG = "46cca02:config.toml"
+
+    def setUp(self) -> None:
+        import shutil
+        import db
+        import web
+
+        ergebnis = subprocess.run(["git", "show", self.ERSTFASSUNG],
+                                  capture_output=True, text=True)
+        if ergebnis.returncode != 0:
+            self.skipTest("Die Erstfassung ist in dieser Arbeitskopie nicht greifbar.")
+
+        self.verzeichnis = tempfile.TemporaryDirectory()
+        self.ordner = Path(self.verzeichnis.name)
+        self.konfig_pfad = self.ordner / "config.toml"
+        self.konfig_pfad.write_text(ergebnis.stdout, encoding="utf-8")
+
+        self.k = konfig.lade(self.konfig_pfad)
+        self.ablage = db.Ablage(self.ordner / "t.sqlite3")
+        regelstand_id, _ = self.ablage.regelstand_sichern(self.k.regelstand())
+        objekt_id, _ = self.ablage.objekt_sichern(
+            {"aktenzeichen": "1 K 1/25", "land": "sachsen", "ort": "Plauen",
+             "verkehrswert": 17000.0, "flaeche": 69.32, "wohnungseigentum": True},
+            {"verkehrswert": Herkunft.TREFFERLISTE.value})
+        self.objekt_id = objekt_id
+        self.ablage.bewertung_sichern(
+            objekt_id,
+            regeln.bewerte(Objekt(aktenzeichen="1 K 1/25", land="sachsen", ort="Plauen",
+                                  verkehrswert=17000.0, flaeche=69.32,
+                                  wohnungseigentum=True), self.k),
+            regelstand_id)
+
+        self.server = web.starte(self.k, self.ablage, port=0)
+        self.basis = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.ablage.schliessen()
+        self.verzeichnis.cleanup()
+
+    def _holen(self, pfad: str) -> tuple[int, str]:
+        import urllib.error
+        import urllib.request
+        try:
+            with urllib.request.urlopen(f"{self.basis}/{pfad}", timeout=15) as antwort:
+                return antwort.status, antwort.read().decode("utf-8")
+        except urllib.error.HTTPError as fehler:
+            return fehler.code, fehler.read().decode("utf-8")
+
+    def test_kein_roher_traceback(self) -> None:
+        code, text = self._holen(f"dossier/{self.objekt_id}")
+        self.assertEqual(code, 500)
+        self.assertNotIn("Traceback (most recent call last)", text)
+
+    def test_seite_nennt_den_fehlenden_schluessel(self) -> None:
+        _, text = self._holen(f"dossier/{self.objekt_id}")
+        self.assertIn("dossier.gebotsanteile", text)
+
+    def test_seite_zaehlt_alle_fehlenden_auf(self) -> None:
+        _, text = self._holen(f"dossier/{self.objekt_id}")
+        for name in ("kasse.hoechstgebot_deckel_vw", "dossier.mietansaetze",
+                     "aufgaben.nur_fuer_status"):
+            with self.subTest(name=name):
+                self.assertIn(name, text)
+
+    def test_seite_bietet_den_nachtrag_an(self) -> None:
+        _, text = self._holen(f"dossier/{self.objekt_id}")
+        self.assertIn("konfig/ergaenzen", text)
+
+    def test_knopf_repariert_und_die_seite_baut_sich_auf(self) -> None:
+        import urllib.request
+        antwort = urllib.request.urlopen(urllib.request.Request(
+            f"{self.basis}/konfig/ergaenzen", data=b"", method="POST"), timeout=15)
+        self.assertEqual(antwort.status, 200)
+
+        self.assertEqual(konfig.fehlende_schluessel(self.konfig_pfad), [])
+        code, text = self._holen(f"dossier/{self.objekt_id}")
+        self.assertEqual(code, 200)
+        self.assertIn("Gebotsstaffel", text)
+
+    def test_von_aussen_berichtigte_datei_wird_neu_eingelesen(self) -> None:
+        """Die Datei kann auch mit dem File-Editor berichtigt worden sein.
+        Dann gaelte im laufenden Dienst sonst weiter die alte Fassung."""
+        konfig.ergaenze_fehlende(self.konfig_pfad)     # von aussen berichtigt
+        self.assertEqual(self._holen(f"dossier/{self.objekt_id}")[0], 500,
+                         "Der laufende Dienst hält noch die alte Fassung.")
+
+        import urllib.request
+        urllib.request.urlopen(urllib.request.Request(
+            f"{self.basis}/konfig/ergaenzen", data=b"", method="POST"), timeout=15)
+        self.assertEqual(self._holen(f"dossier/{self.objekt_id}")[0], 200)
+
+    def test_geaenderte_konfiguration_erzeugt_einen_regelstand(self) -> None:
+        """Paragraph 12: eine geaenderte Pruefsumme ist ein neuer Regelstand."""
+        vorher = self.ablage.wert("SELECT count(*) FROM regelstand")
+        import urllib.request
+        urllib.request.urlopen(urllib.request.Request(
+            f"{self.basis}/konfig/ergaenzen", data=b"", method="POST"), timeout=15)
+        self.assertEqual(self.ablage.wert("SELECT count(*) FROM regelstand"), vorher + 1)

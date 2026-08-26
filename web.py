@@ -25,7 +25,7 @@ import aufgaben
 import stil
 from db import Ablage
 from git_ablage import GitAblage
-from konfig import Konfig
+from konfig import Konfig, KonfigFehler
 
 log = logging.getLogger("zvg.web")
 
@@ -916,6 +916,38 @@ class Dienst:
         from llm import Modell
         return Modell(self.k)
 
+    def konfiguration_neu_lesen(self) -> bool:
+        """Liest config.toml neu, falls sie sich geaendert hat.
+
+        Gibt True zurueck, wenn sich die Pruefsumme geaendert hat. Eine
+        geaenderte Pruefsumme ist ein neuer Regelstand (Paragraph 12) - er wird
+        gleich mit vermerkt, damit spaeter beantwortbar bleibt, welche
+        Fassung galt.
+        """
+        import konfig as konfig_modul
+
+        alt = self.k.datei_hash
+        try:
+            neu = konfig_modul.lade(self.k.pfad)
+        except konfig_modul.KonfigFehler as fehler:
+            log.error("Konfiguration liess sich nicht neu einlesen: %s", fehler)
+            return False
+
+        self.k = neu
+        self.ansichten.k = neu
+        if neu.datei_hash == alt:
+            return False
+
+        regelstand_id, ist_neu = self.ablage.regelstand_sichern(neu.regelstand())
+        if ist_neu:
+            kippend = self.ablage.kippende_ablehnungen(regelstand_id)
+            log.warning(
+                "Neuer Regelstand Nr. %d (%s). %d frühere Ablehnung(en) stammen aus "
+                "einem anderen Regelstand und sind neu zu prüfen.",
+                regelstand_id, neu.datei_hash[:16], len(kippend),
+            )
+        return True
+
     def lauf_starten(self) -> str:
         """Startet einen Suchlauf im Hintergrund.
 
@@ -1121,6 +1153,11 @@ class Griff(BaseHTTPRequestHandler):
     def do_GET(self) -> None:       # noqa: N802 - von BaseHTTPRequestHandler vorgegeben
         try:
             self._wege()
+        except KonfigFehler as fehler:
+            # Ein fehlender Schwellenwert ist kein Programmfehler, sondern eine
+            # unvollstaendige Konfiguration - und die hat einen Knopf.
+            log.warning("Fehlende Einstellung beim Aufbau von %s: %s", self.path, fehler)
+            self._sende(self._seite_fehlende_einstellung(fehler), code=500)
         except Exception:            # noqa: BLE001 - der Server darf nicht sterben
             log.exception("Fehler beim Ausliefern von %s", self.path)
             spur = traceback.format_exc()
@@ -1131,6 +1168,58 @@ class Griff(BaseHTTPRequestHandler):
                                        f"<pre style=\"overflow-x:auto\">{e(spur)}</pre></div>"),
                 code=500,
             )
+
+    def _seite_fehlende_einstellung(self, fehler: Exception) -> bytes:
+        """Sagt, welche Einstellung fehlt - und bietet den Nachtrag an.
+
+        Der Anlass ist belegt: config.toml unter /config/zvg wird bei einem
+        Update absichtlich nie ueberschrieben. Spaeter dazugekommene
+        Abschnitte fehlen dort, und der erste Aufruf, der sie braucht, lief
+        bisher in einen Traceback.
+        """
+        import konfig as konfig_modul
+
+        seite = Seite(self._praefix())
+        try:
+            fehlend = konfig_modul.fehlende_schluessel(self.dienst.k.pfad)
+        except Exception:                       # noqa: BLE001
+            fehlend = []
+
+        stuecke = [
+            '<div class="warnung-kasten">',
+            "<strong>Deiner Konfiguration fehlt eine Einstellung.</strong>",
+            f'<p style="margin:8px 0 0"><code>{e(str(fehler))}</code></p>',
+            "</div>",
+            '<div class="karte">',
+            f"<p><code>{e(str(self.dienst.k.pfad))}</code> wird bei einem Update "
+            "<strong>absichtlich nie \u00fcberschrieben</strong> \u2013 sonst gingen "
+            "deine eigenen \u00c4nderungen verloren. Der Preis: Einstellungen, die in "
+            "einer neueren Fassung dazugekommen sind, fehlen dort, und die "
+            "zugeh\u00f6rigen Teile brechen ab.</p>",
+        ]
+        if fehlend:
+            stuecke.append(f"<p>Es fehlen <strong>{len(fehlend)}</strong> Einstellungen:</p>")
+            stuecke.append("<ul>" + "".join(
+                f"<li><code>{e(name)}</code></li>" for name, _ in fehlend[:20]) + "</ul>")
+        stuecke.append(
+            "<p>Der Nachtrag setzt nur die <em>fehlenden</em> Schl\u00fcssel; vorhandene "
+            "Werte und alle Kommentare bleiben unangetastet, und die bisherige Fassung "
+            "wird daneben gesichert.</p>")
+        if fehlend:
+            stuecke.append(
+                f'<form method="post" action="{e(seite.url("konfig/ergaenzen"))}">'
+                '<button class="knopf stark" type="submit">'
+                "Fehlende Einstellungen jetzt nachtragen</button></form>")
+        else:
+            stuecke.append(
+                "<p>Es fehlt allerdings nichts, was die mitgelieferte Fassung kennt \u2013 "
+                "der Schl\u00fcssel oben wurde von Hand entfernt oder umbenannt.</p>")
+        stuecke.append("</div>")
+
+        return seite.rahmen(
+            "Eine Einstellung fehlt", "\n".join(stuecke),
+            unterzeile="Kein Programmfehler \u2013 eine unvollst\u00e4ndige Konfiguration.",
+        )
 
     do_HEAD = do_GET
 
@@ -1259,6 +1348,37 @@ class Griff(BaseHTTPRequestHandler):
             objekt_id = int(pfad.split("/")[1])
             self._merkmal_setzen(objekt_id, formular)
             self._weiter(self._zurueck(f"objekt/{objekt_id}"))
+            return
+
+        # -- Fehlende Einstellungen nachtragen -------------------------------
+        if pfad == "konfig/ergaenzen":
+            import konfig as konfig_modul
+            try:
+                nachgetragen, sicherung = konfig_modul.ergaenze_fehlende(k.pfad)
+            except konfig_modul.KonfigFehler as fehler:
+                self.dienst.meldung = f"Nachtragen gescheitert: {fehler}"
+                self._weiter(self._zurueck("laeufe"))
+                return
+            # IMMER neu einlesen, nicht nur wenn wir selbst etwas geaendert
+            # haben. Die Datei kann auch von aussen berichtigt worden sein -
+            # mit dem File-Editor oder beim Start eines anderen Vorgangs -,
+            # und dann gaelte im laufenden Dienst weiter die alte Fassung.
+            neu_geladen = self.dienst.konfiguration_neu_lesen()
+
+            if nachgetragen:
+                self.dienst.meldung = (
+                    f"{len(nachgetragen)} Einstellung(en) nachgetragen: "
+                    f"{', '.join(nachgetragen)}. Die bisherige Fassung liegt als "
+                    f"{sicherung.name} daneben."
+                )
+            elif neu_geladen:
+                self.dienst.meldung = (
+                    "Es fehlte nichts, aber die Datei hatte sich geändert – "
+                    "sie ist jetzt neu eingelesen."
+                )
+            else:
+                self.dienst.meldung = "Es fehlte nichts."
+            self._weiter(self._zurueck("laeufe"))
             return
 
         # -- Mitgelieferte Vorlage einspielen --------------------------------
