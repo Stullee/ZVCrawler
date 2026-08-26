@@ -1,0 +1,792 @@
+"""Parser fuer Trefferlisten, Detailseiten und Gutachtentexte.
+
+Zwei Ebenen, in dieser Reihenfolge:
+
+  1. JSON.  zvgscout.com laeuft auf Next.js. Der Bestand steckt in
+     __NEXT_DATA__ oder in den self.__next_f.push(...)-Bruchstuecken des
+     App-Routers. JSON zu lesen ist stabiler, als HTML zu zerlegen.
+  2. HTML.  Rueckfallebene, wenn kein JSON auffindbar ist.
+
+Ausserdem: die Suchmuster fuer den Gutachtenleser (BOG_MUSTER,
+VERVIELFAELTIGER_MUSTER und Verwandte) - Phase 2 setzt hier auf.
+
+Kein Fremdpaket. Die Anwendung soll in fuenf Jahren noch starten.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+from html.parser import HTMLParser
+from typing import Any, Iterator
+
+# ===========================================================================
+#  Falle 2: Aktenzeichen und Preis kleben im Linktext zusammen
+# ===========================================================================
+#
+#   "0003 K 0025-202417.000 €"  ->  "0003 K 0025-2024" + 17000.0
+#
+# Naiv den ersten Zahlenblock zu nehmen geht schief: bei
+# "0010 K 0019-20221.300.000 €" sind sowohl "1.300.000" als auch
+# "21.300.000" syntaktisch gueltige Preise. Nur eine Trennstelle erfuellt
+# BEIDE Bedingungen - das Aktenzeichen endet auf eine vierstellige
+# Jahreszahl, UND der Rest ist ein vollstaendig gueltiger Preis.
+
+# Ein vollstaendiger deutscher Geldbetrag: 1-3 Stellen, dann Dreiergruppen,
+# optional zwei Nachkommastellen.
+PREIS_TEIL = r"\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?"
+
+# Zwei Lesarten, in dieser Reihenfolge geprueft. Beide verlangen, dass der
+# Rest ein VOLLSTAENDIG gueltiger Preis ist (Anker am Zeilenende) - genau das
+# macht die Trennstelle eindeutig:
+#
+#   "0003 K 0025-202417.000 €"  vierstellig: 2024 | 17.000      -> gueltig
+#                               zweistellig: 20   | 2417.000    -> ungueltig
+#                                            (erste Gruppe haette 4 Stellen)
+#   "24 K 291/2444.000 €"       vierstellig: 2444 ist kein Jahr -> faellt aus
+#                               zweistellig: 24   | 44.000      -> gueltig
+MUSTER_AZ_PREIS_LISTE: tuple[re.Pattern[str], ...] = (
+    # Vierstellige Jahreszahl, Trenner darf auch ein Leerzeichen sein.
+    re.compile(
+        r"^\s*(?P<az>.*?[-/\s]\s*(?P<jahr>(?:19|20)\d{2}))"
+        r"(?P<preis>" + PREIS_TEIL + r")"
+        # Das Waehrungszeichen ist PFLICHT. Ohne es gibt es keinen Preis, den
+        # man abtrennen duerfte - "0003 K 0025-2024" ist nur ein Aktenzeichen.
+        r"\s*(?:€|EUR|Euro)\s*$",
+        re.IGNORECASE,
+    ),
+    # Zweistellige Jahreszahl - nur mit ausdruecklichem Trenner "-" oder "/",
+    # sonst wird die Lesart zu weit (ein blosses Leerzeichen vor zwei Ziffern
+    # kommt in Aktenzeichen zu haeufig vor).
+    re.compile(
+        r"^\s*(?P<az>.*?[-/]\s*(?P<jahr>\d{2}))"
+        r"(?P<preis>" + PREIS_TEIL + r")"
+        # Das Waehrungszeichen ist PFLICHT. Ohne es gibt es keinen Preis, den
+        # man abtrennen duerfte - "0003 K 0025-2024" ist nur ein Aktenzeichen.
+        r"\s*(?:€|EUR|Euro)\s*$",
+        re.IGNORECASE,
+    ),
+)
+
+MUSTER_PREIS = re.compile(r"(?P<preis>" + PREIS_TEIL + r")\s*(?:€|EUR|Euro)", re.IGNORECASE)
+
+# Aktenzeichen ohne angeklebten Preis. Belegte Formen aus den vier Exposes:
+#   "0003 K 0025-2024" | "24 K 291/24" | "3 K 25 / 24" | "K 2/25" | "K 34/25"
+# Die fuehrende Abteilungsnummer fehlt bei manchen Gerichten ganz.
+MUSTER_AZ = re.compile(
+    r"(?:(?<=\s)|^)(?P<az>(?:\d{1,4}\s*)?[A-Z]{1,3}\s*\d{1,4}\s*[-/]\s*(?:19|20)?\d{2})(?![\d])"
+)
+
+
+def zu_zahl(text: str | None) -> float | None:
+    """Deutscher Geldbetrag als float. Nicht deutbar -> None (Grundsatz 2)."""
+    if text is None:
+        return None
+    roh = str(text).strip()
+    roh = re.sub(r"(?:€|EUR|Euro)", "", roh, flags=re.IGNORECASE).strip()
+    roh = roh.replace(" ", " ").replace(" ", "")
+    if not roh:
+        return None
+    # Deutsches Format: Punkt trennt Tausender, Komma trennt Dezimalen.
+    if "," in roh:
+        roh = roh.replace(".", "").replace(",", ".")
+    elif re.fullmatch(r"\d{1,3}(?:\.\d{3})+", roh):
+        roh = roh.replace(".", "")
+    try:
+        return float(roh)
+    except ValueError:
+        return None
+
+
+def zerlege_preis(text: str) -> tuple[str, float | None]:
+    """Trennt "0003 K 0025-202417.000 €" in Aktenzeichen und Preis.
+
+    Gibt (Aktenzeichen, Preis) zurueck. Laesst sich der Preis nicht
+    zweifelsfrei abtrennen, ist er None - geraten wird nicht.
+    """
+    if text is None:
+        return "", None
+    roh = " ".join(str(text).replace(" ", " ").split())
+    if not roh:
+        return "", None
+
+    for muster in MUSTER_AZ_PREIS_LISTE:
+        treffer = muster.match(roh)
+        if treffer:
+            return treffer.group("az").strip(), zu_zahl(treffer.group("preis"))
+
+    # Kein angeklebter Preis: Vielleicht steht der Preis freistehend dahinter.
+    preis_treffer = MUSTER_PREIS.search(roh)
+    if preis_treffer:
+        az = roh[: preis_treffer.start()].strip(" -–—\t")
+        return az, zu_zahl(preis_treffer.group("preis"))
+
+    return roh, None
+
+
+# ===========================================================================
+#  Suchmuster fuer den Gutachtenleser (Phase 2)
+# ===========================================================================
+#
+# Die Beschriftung steht oft OHNE Wert auf ihrer Zeile, der Betrag folgt
+# erst in der naechsten - so in Plauen:
+#
+#     [9]  enthaltene objektspez. Grundstuecksmerkmale (boG)
+#                          Instandsetzungskosten      22.000,00 EUR
+#
+# und in Hameln mit anderem Wortlaut ueber zwei Zeilen:
+#
+#     ./. Wertminderung wegen der besonderen
+#         objektspezifischen Grundstuecksmerkmale:        50.000 EUR
+#
+# Deshalb duerfen die Muster Zeilenumbrueche ueberspringen (DOTALL plus
+# begrenzter Zwischenraum), aber nicht beliebig weit - sonst greifen sie
+# ueber die halbe Seite.
+
+_ZWISCHEN = r"[\s\S]{0,200}?"          # hoechstens rund zwei Zeilen ueberspringen
+_BETRAG = r"(?P<betrag>" + PREIS_TEIL + r")\s*(?:€|EUR)"
+
+#: Instandsetzungskosten als besondere objektspezifische Grundstuecksmerkmale.
+#: Ersetzt nach B.10 den geschaetzten Sanierungspuffer.
+BOG_MUSTER: tuple[re.Pattern[str], ...] = (
+    # Plauen: Beschriftung, dann in der Folgezeile "Instandsetzungskosten  22.000,00 €"
+    re.compile(
+        r"objektspez(?:ifische[nr]?)?\.?\s*Grundst(?:ü|ue)cksmerkmale"
+        r"[^\n]*\n?" + _ZWISCHEN + r"Instandsetzungskosten\s*" + _BETRAG,
+        re.IGNORECASE,
+    ),
+    # Hameln: "Wertminderung wegen der besonderen objektspezifischen
+    #          Grundstücksmerkmale:      50.000 €"
+    re.compile(
+        r"Wertminderung\s+wegen\s+der\s+besonderen" + _ZWISCHEN
+        + r"objektspezifischen\s+Grundst(?:ü|ue)cksmerkmale\s*:?\s*" + _BETRAG,
+        re.IGNORECASE,
+    ),
+    # Allgemein: "(boG)" gefolgt vom Betrag
+    re.compile(r"\(\s*boG\s*\)\s*:?" + _ZWISCHEN + _BETRAG, re.IGNORECASE),
+    # Allgemein: "Instandsetzungskosten" mit unmittelbar folgendem Betrag
+    re.compile(r"Instandsetzungskosten\s*:?\s*" + _BETRAG, re.IGNORECASE),
+    re.compile(r"Instandhaltungsr(?:ü|ue)ckstau\s*:?\s*" + _BETRAG, re.IGNORECASE),
+)
+
+#: Rohertragsvervielfaeltiger = Verkehrswert / Jahreskaltmiete.
+#: Plauen: "[11] Rohertragsvervielfältiger (Verkehrswert / Jahreskaltmiete) 4,54 €"
+VERVIELFAELTIGER_MUSTER: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"Rohertragsvervielf(?:ä|ae)ltiger[^\n\d]*(?P<betrag>\d{1,3}(?:,\d{1,2})?)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"Vervielf(?:ä|ae)ltiger[^\n\d]*(?P<betrag>\d{1,3}(?:,\d{1,2})?)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"Verkehrswert\s*/\s*Jahreskaltmiete[^\n\d]*(?P<betrag>\d{1,3}(?:,\d{1,2})?)",
+        re.IGNORECASE,
+    ),
+)
+
+#: Ist-Miete im Klartext. Chemnitz ist die Falle: dort steht die JAHRESmiete
+#: direkt und KEIN Vervielfaeltiger. Wer beides verwechselt, rechnet um den
+#: Faktor drei falsch - deshalb sind Jahres- und Monatsmiete streng getrennt.
+#: Zeilen, in denen "Jahreskaltmiete" NUR als Nenner eines Faktors vorkommt.
+#: Plauen: "[11] Rohertragsvervielfältiger (Verkehrswert / Jahreskaltmiete) 4,54"
+#: Wer diesen 4,54 als Miete liest, rechnet um das Dreissigfache falsch.
+AUSSCHLUSS_MIETE = re.compile(
+    r"(?:vervielf(?:ä|ae)ltiger|Verkehrswert\s*/|/\s*Jahres(?:kalt)?miete"
+    r"|Rohertrag\s*/|faktor)",
+    re.IGNORECASE,
+)
+
+JAHRESMIETE_MUSTER: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?:aktuelle\s+)?(?:netto\s+)?Jahres(?:kalt)?miete[^\n\d]{0,40}" + _BETRAG
+        + r"\s*(?:p\.?\s*a\.?|/\s*a|j(?:ä|ae)hrlich)?",
+        re.IGNORECASE,
+    ),
+    re.compile(_BETRAG + r"\s*p\.\s*a\.", re.IGNORECASE),
+    re.compile(r"Jahresrohertrag\s*:?\s*" + _BETRAG, re.IGNORECASE),
+)
+
+MONATSMIETE_MUSTER: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?:Netto|Kalt)?miete[^\n\d]{0,40}" + _BETRAG + r"\s*(?:/|pro\s+)?\s*(?:Monat|mtl\.?|monatlich)",
+        re.IGNORECASE,
+    ),
+    re.compile(r"monatliche?\s+(?:Netto|Kalt)?miete\s*:?\s*" + _BETRAG, re.IGNORECASE),
+)
+
+HAUSGELD_MUSTER: tuple[re.Pattern[str], ...] = (
+    re.compile(r"Hausgeld[^\n\d]{0,40}" + _BETRAG, re.IGNORECASE),
+    re.compile(r"Wohngeld[^\n\d]{0,40}" + _BETRAG, re.IGNORECASE),
+)
+
+#: Die Flaecheneinheit ist PFLICHT - ohne sie ist eine Zahl keine Flaeche.
+#: Sonst liest das Muster in Plauen "Groesse der Einheit: . Nr. 6" als 6 m2.
+_EINHEIT = r"\s*(?:m²|m2|qm|m\s*²)"
+FLAECHE_MUSTER: tuple[re.Pattern[str], ...] = (
+    # "Wohnfläche: rd. 55,70 m²"  /  "Wohnfläche etwa 44,25 m²"
+    re.compile(
+        r"Wohnfl(?:ä|ae)che[^\n\d]{0,40}(?P<betrag>\d{1,4}(?:,\d{1,2})?)" + _EINHEIT,
+        re.IGNORECASE,
+    ),
+    # "[1] Größe der Einheit in m²      69,32"  - Einheit steht VOR der Zahl
+    re.compile(
+        r"Gr(?:ö|oe)(?:ß|ss)e\s+der\s+Einheit\s+in" + _EINHEIT
+        + r"\s+(?P<betrag>\d{1,4}(?:,\d{1,2})?)",
+        re.IGNORECASE,
+    ),
+    # "laut den Angaben der Teilungserklärung: 69,32 m²"
+    re.compile(
+        r"Teilungserkl(?:ä|ae)rung[^\n\d]{0,20}(?P<betrag>\d{1,4}(?:,\d{1,2})?)" + _EINHEIT,
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:Wohn-?\s*(?:und\s+Nutz)?fl(?:ä|ae)chen?)\s*:?[^\n\d]{0,30}"
+        r"(?P<betrag>\d{1,4}(?:,\d{1,2})?)" + _EINHEIT,
+        re.IGNORECASE,
+    ),
+)
+
+MEA_MUSTER: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?P<zaehler>[\d.,]+)\s*/\s*(?P<nenner>[\d.]+)\s*(?:stel\s*)?Miteigentumsanteil", re.IGNORECASE),
+    re.compile(r"Miteigentumsanteile?\s*:?\s*(?P<zaehler>[\d.,]+)\s*/\s*(?P<nenner>[\d.]+)", re.IGNORECASE),
+    re.compile(r"(?P<zaehler>[\d.,]+)\s*/\s*(?P<nenner>[\d.]+)\s*MEA", re.IGNORECASE),
+)
+
+#: Baujahr. Die zweite Lesart ("um 1900 errichtete") verlangt AUSDRUECKLICH
+#: errichtet/erbaut - sonst liest sie in Hameln "Ausstattungszustand von 1962"
+#: als Baujahr.
+BAUJAHR_MUSTER = re.compile(
+    r"(?:Baujahr[^\n\d]{0,25}(?P<jahr>(?:1[6-9]|20)\d{2})"
+    r"|(?:um|ca\.|etwa|im\s+Jahr)\s+(?P<jahr2>(?:1[6-9]|20)\d{2})"
+    r"[^\n]{0,25}(?:errichtet|erbaut))",
+    re.IGNORECASE,
+)
+
+
+def baujahr(text: str) -> tuple[int | None, str | None]:
+    """Baujahr mit Fundstelle. Kein Treffer -> (None, None)."""
+    treffer = BAUJAHR_MUSTER.search(text)
+    if not treffer:
+        return None, None
+    jahr = treffer.group("jahr") or treffer.group("jahr2")
+    return (int(jahr) if jahr else None), " ".join(treffer.group(0).split())
+SANIERUNGSJAHR_MUSTER = re.compile(
+    r"(?:Sanierung|saniert|Modernisierung|modernisiert)[^\n\d]{0,25}(?P<jahr>(?:1[89]|20)\d{2})",
+    re.IGNORECASE,
+)
+
+#: Innenbesichtigung - steuert den Faktor 2,0 auf den Sanierungspuffer.
+INNENBESICHTIGUNG_JA = re.compile(
+    r"(?:Au(?:ß|ss)en-\s*und\s*Innenbesichtigung"
+    r"|Innenbesichtigung\s+(?:erfolgte|fand|wurde\s+durchgef)"
+    r"|alle\s+R(?:ä|ae)umlichkeiten[^\n]{0,60}in\s+Augenschein"
+    r"|Besichtigung\s+der\s+Innenr(?:ä|ae)ume)",
+    re.IGNORECASE,
+)
+INNENBESICHTIGUNG_NEIN = re.compile(
+    r"(?:keine\s+Innenbesichtigung"
+    r"|nur\s+(?:eine\s+)?Au(?:ß|ss)enbesichtigung"
+    r"|Innenbesichtigung\s+(?:war\s+)?nicht\s+m(?:ö|oe)glich"
+    r"|Zutritt\s+(?:zur?\s+\w+\s+)?(?:wurde\s+)?(?:nicht\s+gew(?:ä|ae)hrt|verweigert)"
+    r"|von\s+au(?:ß|ss)en\s+in\s+Augenschein)",
+    re.IGNORECASE,
+)
+
+DENKMAL_JA = re.compile(
+    r"(?:Denkmalschutz\s*:?\s*ja|Einzeldenkmal|steht\s+unter\s+Denkmalschutz"
+    r"|denkmalgesch(?:ü|ue)tzt)",
+    re.IGNORECASE,
+)
+DENKMAL_NEIN = re.compile(
+    r"(?:Denkmalschutz\s*:?\s*nein"
+    r"|(?:steht|liegt)\s+nicht\s+unter\s+Denkmalschutz"
+    r"|nicht\s+unter\s+Denkmalschutz\s+steht"
+    r"|kein\s+Denkmalschutz)",
+    re.IGNORECASE,
+)
+
+VERMIETET_JA = re.compile(
+    r"(?:Vermietungsstand\s*:?\s*vermietet|Miet-?\s*/?\s*Pachtverh(?:ä|ae)ltnisse\s*:?\s*vermietet"
+    r"|ist\s+vermietet|derzeit\s+vermietet)",
+    re.IGNORECASE,
+)
+VERMIETET_NEIN = re.compile(
+    r"(?:steht\s+leer|leerstehend|nicht\s+vermietet|unvermietet|kein\s+Mietverh(?:ä|ae)ltnis"
+    r"|Leerstand)",
+    re.IGNORECASE,
+)
+
+ENERGIEKLASSE_MUSTER = re.compile(
+    r"Energie(?:effizienz)?klasse\s*:?\s*(?P<klasse>A\+{0,2}|[B-H])\b",
+    re.IGNORECASE,
+)
+
+#: Zustands- und Mangeltexte - Grundlage fuer B.8, Sanierungsaufschlag und
+#: die Warnhinweise. Werden woertlich uebernommen, nie zusammengefasst.
+ZUSTANDS_UEBERSCHRIFTEN = (
+    "Objektbeschreibung",
+    "Besonderheiten",
+    "Schäden/Mängel",
+    "Schaeden/Maengel",
+    "Schäden und Mängel",
+    "Gesamtbeurteilung",
+    "Zusammenfassung",
+    "Beschaffenheit",
+    "Zustand",
+    "Ausstattung",
+    "Besondere objektspezifische Grundstücksmerkmale",
+)
+
+
+def erster_treffer(
+    muster: tuple[re.Pattern[str], ...],
+    text: str,
+    gruppe: str = "betrag",
+    *,
+    ausschluss: re.Pattern[str] | None = None,
+    grenzen: tuple[float, float] | None = None,
+):
+    """Erstes Muster, das greift. Gibt (Wert, woertliches Zitat) zurueck.
+
+    ausschluss  verwirft einen Treffer, dessen Fundstelle das Muster enthaelt -
+                so faellt die Vervielfaeltigerzeile aus der Mietensuche heraus.
+    grenzen     (min, max) aus config.toml. Ein Wert ausserhalb wird VERWORFEN,
+                nicht zurechtgebogen: ein falscher Wert ist schlimmer als keiner.
+
+    Kein brauchbarer Treffer -> (None, None). Es wird nichts geschaetzt.
+    """
+    for m in muster:
+        for treffer in m.finditer(text):
+            zitat = " ".join(treffer.group(0).split())
+            if ausschluss is not None and ausschluss.search(zitat):
+                continue
+            wert = zu_zahl(treffer.group(gruppe))
+            if wert is None:
+                continue
+            if grenzen is not None and not (grenzen[0] <= wert <= grenzen[1]):
+                continue
+            return wert, zitat
+    return None, None
+
+
+def zitat_um(text: str, muster: re.Pattern[str], zeichen: int = 300) -> str | None:
+    """Woertlicher Textausschnitt um einen Treffer - fuer die Fundstelle."""
+    treffer = muster.search(text)
+    if not treffer:
+        return None
+    start = max(0, treffer.start() - zeichen // 3)
+    ende = min(len(text), treffer.end() + zeichen)
+    return " ".join(text[start:ende].split())
+
+
+def normiere(text: str) -> str:
+    """Fuer den Zitatabgleich: Unicode normieren, Leerraum vereinheitlichen."""
+    if not text:
+        return ""
+    text = unicodedata.normalize("NFKC", text)
+    text = text.replace("­", "")            # weiches Trennzeichen
+    text = re.sub(r"[‐-―]", "-", text)  # verschiedene Bindestriche
+    text = re.sub(r"[‘’‚‛]", "'", text)
+    text = re.sub(r"[“”„‟„“]", '"', text)
+    return " ".join(text.split()).lower()
+
+
+# ===========================================================================
+#  Trefferliste - JSON zuerst, HTML als Rueckfallebene
+# ===========================================================================
+
+MUSTER_NEXT_DATA = re.compile(
+    r'<script[^>]+id="__NEXT_DATA__"[^>]*>(?P<json>.*?)</script>',
+    re.DOTALL | re.IGNORECASE,
+)
+MUSTER_NEXT_FLIGHT = re.compile(
+    r'self\.__next_f\.push\(\s*\[\s*\d+\s*,\s*(?P<nutzlast>"(?:[^"\\]|\\.)*")\s*\]\s*\)',
+    re.DOTALL,
+)
+
+# Schluesselnamen, unter denen die Seite ihre Felder fuehren kann.
+FELD_ALIASE: dict[str, tuple[str, ...]] = {
+    "aktenzeichen": ("aktenzeichen", "az", "caseNumber", "case_number", "fileNumber", "geschaeftszeichen"),
+    "verkehrswert": ("verkehrswert", "marketValue", "market_value", "wert", "value", "preis", "price", "estimatedValue"),
+    "ort": ("ort", "stadt", "city", "location", "place", "gemeinde"),
+    "plz": ("plz", "postleitzahl", "zip", "zipCode", "postalCode"),
+    "strasse": ("strasse", "straße", "street", "adresse", "address"),
+    "objektart": ("objektart", "art", "type", "propertyType", "objekttyp", "kategorie", "category"),
+    "termin": ("termin", "terminDatum", "date", "auctionDate", "appointment", "versteigerungstermin", "datum"),
+    "gericht": ("gericht", "amtsgericht", "court", "courtName"),
+    "url": ("url", "link", "href", "slug", "detailUrl", "permalink"),
+    "titel": ("titel", "title", "name", "bezeichnung", "headline"),
+    "flaeche": ("wohnflaeche", "wohnfläche", "flaeche", "fläche", "area", "livingArea", "size"),
+    "status": ("status", "zustand", "state", "verfahrensstand"),
+}
+
+
+def _durchlaufe(knoten: Any) -> Iterator[dict[str, Any]]:
+    """Laeuft rekursiv durch verschachteltes JSON und liefert jedes dict."""
+    if isinstance(knoten, dict):
+        yield knoten
+        for wert in knoten.values():
+            yield from _durchlaufe(wert)
+    elif isinstance(knoten, list):
+        for wert in knoten:
+            yield from _durchlaufe(wert)
+
+
+def _hole(eintrag: dict[str, Any], feld: str) -> Any:
+    """Holt ein Feld ueber seine bekannten Aliasnamen, ohne Ruecksicht auf Schreibweise."""
+    klein = {str(k).lower(): v for k, v in eintrag.items()}
+    for alias in FELD_ALIASE.get(feld, ()):
+        wert = klein.get(alias.lower())
+        if wert not in (None, "", [], {}):
+            return wert
+    return None
+
+
+def _ist_objekt(eintrag: dict[str, Any]) -> bool:
+    """Sieht dieser JSON-Knoten wie ein Versteigerungsobjekt aus?
+
+    Kennzeichen: ein Aktenzeichen UND mindestens ein weiteres Kernfeld.
+    """
+    if not isinstance(eintrag, dict):
+        return False
+    hat_az = _hole(eintrag, "aktenzeichen") is not None
+    weitere = sum(
+        1
+        for feld in ("verkehrswert", "ort", "termin", "objektart", "url")
+        if _hole(eintrag, feld) is not None
+    )
+    return hat_az and weitere >= 1
+
+
+def _aus_json(daten: Any, land: str) -> list[dict[str, Any]]:
+    """Sammelt Objekte aus einem JSON-Baum, ohne Dubletten."""
+    gefunden: list[dict[str, Any]] = []
+    gesehen: set[str] = set()
+    for knoten in _durchlaufe(daten):
+        if not _ist_objekt(knoten):
+            continue
+        eintrag = _aus_eintrag(knoten, land)
+        schluessel = eintrag.get("aktenzeichen") or ""
+        kennung = f"{schluessel}|{eintrag.get('ort') or ''}|{eintrag.get('url') or ''}"
+        if schluessel and kennung not in gesehen:
+            gesehen.add(kennung)
+            gefunden.append(eintrag)
+    return gefunden
+
+
+def _aus_eintrag(knoten: dict[str, Any], land: str) -> dict[str, Any]:
+    """Formt einen JSON-Knoten in das Objektschema um."""
+    az_roh = _hole(knoten, "aktenzeichen")
+    vw = _hole(knoten, "verkehrswert")
+    az, preis_aus_az = zerlege_preis(str(az_roh)) if az_roh is not None else ("", None)
+
+    verkehrswert = zu_zahl(str(vw)) if vw is not None else None
+    if verkehrswert is None:
+        verkehrswert = preis_aus_az
+
+    titel = _hole(knoten, "titel")
+    volltext = " ".join(
+        str(v) for v in knoten.values() if isinstance(v, (str, int, float))
+    )
+
+    return {
+        "aktenzeichen": az or (str(az_roh) if az_roh else ""),
+        "land": land,
+        "ort": _text(_hole(knoten, "ort")),
+        "plz": _text(_hole(knoten, "plz")),
+        "strasse": _text(_hole(knoten, "strasse")),
+        "objektart": _text(_hole(knoten, "objektart")),
+        "verkehrswert": verkehrswert,
+        "termin": _text(_hole(knoten, "termin")),
+        "gericht": _text(_hole(knoten, "gericht")),
+        "url": _text(_hole(knoten, "url")),
+        "titel": _text(titel),
+        "flaeche": zu_zahl(str(_hole(knoten, "flaeche"))) if _hole(knoten, "flaeche") is not None else None,
+        "aufgehoben": None,          # wird vom Sweep anhand der Muster gesetzt
+        "pdf_links": _sammle_pdf(knoten),
+        "quelle": "json",
+        "roh": volltext[:2000],
+    }
+
+
+def _text(wert: Any) -> str | None:
+    if wert is None:
+        return None
+    if isinstance(wert, (list, tuple)):
+        wert = " ".join(str(w) for w in wert)
+    text = " ".join(str(wert).split())
+    return text or None
+
+
+def _sammle_pdf(knoten: Any) -> list[str]:
+    """Alle .pdf-Verweise aus einem Teilbaum."""
+    treffer: list[str] = []
+    for unter in _durchlaufe(knoten):
+        for wert in unter.values():
+            if isinstance(wert, str) and ".pdf" in wert.lower():
+                for teil in re.findall(r"https?://[^\s\"'<>]+\.pdf[^\s\"'<>]*", wert, re.IGNORECASE):
+                    if teil not in treffer:
+                        treffer.append(teil)
+                if wert.lower().endswith(".pdf") and wert not in treffer:
+                    treffer.append(wert)
+    return treffer
+
+
+def next_data(html: str) -> Any | None:
+    """Inhalt des __NEXT_DATA__-Skripts, falls vorhanden."""
+    treffer = MUSTER_NEXT_DATA.search(html)
+    if not treffer:
+        return None
+    try:
+        return json.loads(treffer.group("json"))
+    except json.JSONDecodeError:
+        return None
+
+
+def next_flight(html: str) -> list[Any]:
+    """JSON aus den self.__next_f.push(...)-Bruchstuecken des App-Routers.
+
+    Die Nutzlast ist ein JSON-String, der seinerseits Zeilen der Form
+    "<id>:<json>" enthaelt. Es wird alles gesammelt, was sich als JSON lesen
+    laesst; unlesbare Bruchstuecke werden stillschweigend uebergangen.
+    """
+    stuecke: list[str] = []
+    for treffer in MUSTER_NEXT_FLIGHT.finditer(html):
+        try:
+            stuecke.append(json.loads(treffer.group("nutzlast")))
+        except json.JSONDecodeError:
+            continue
+    if not stuecke:
+        return []
+
+    gesamt = "".join(stuecke)
+    gefunden: list[Any] = []
+    for zeile in gesamt.split("\n"):
+        rest = zeile.split(":", 1)[1] if ":" in zeile[:12] else zeile
+        rest = rest.strip()
+        if not rest or rest[0] not in "[{":
+            continue
+        daten = _lies_json_anfang(rest)
+        if daten is not None:
+            gefunden.append(daten)
+    return gefunden
+
+
+def _lies_json_anfang(text: str) -> Any | None:
+    """Liest das erste vollstaendige JSON-Gebilde am Anfang von text."""
+    leser = json.JSONDecoder()
+    try:
+        daten, _ = leser.raw_decode(text)
+        return daten
+    except json.JSONDecodeError:
+        return None
+
+
+class _ListenLeser(HTMLParser):
+    """Rueckfallebene: sammelt Verweise samt Text aus der Trefferliste."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.verweise: list[dict[str, Any]] = []
+        self._aktuell: dict[str, Any] | None = None
+        self._tiefe = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "a":
+            if self._aktuell is not None:
+                self._tiefe += 1
+            return
+        merkmale = dict(attrs)
+        ziel = merkmale.get("href") or ""
+        self._aktuell = {"url": ziel, "text": [], "titel": merkmale.get("title")}
+        self._tiefe = 0
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "a" and self._aktuell is not None:
+            self._aktuell["text"] = " ".join(" ".join(self._aktuell["text"]).split())
+            self.verweise.append(self._aktuell)
+            self._aktuell = None
+        elif self._aktuell is not None and self._tiefe > 0:
+            self._tiefe -= 1
+
+    def handle_data(self, daten: str) -> None:
+        if self._aktuell is not None:
+            self._aktuell["text"].append(daten)
+
+
+def _aus_html(html: str, land: str) -> list[dict[str, Any]]:
+    """Zerlegt die Trefferliste aus dem Markup. Nur Rueckfallebene."""
+    leser = _ListenLeser()
+    try:
+        leser.feed(html)
+    except Exception:  # defektes Markup soll den Lauf nicht abbrechen
+        pass
+
+    gefunden: list[dict[str, Any]] = []
+    gesehen: set[str] = set()
+    for verweis in leser.verweise:
+        text = verweis["text"] or verweis.get("titel") or ""
+        if not MUSTER_AZ.search(text):
+            continue
+        az, preis = zerlege_preis(text)
+        if not az:
+            continue
+        kennung = f"{az}|{verweis['url']}"
+        if kennung in gesehen:
+            continue
+        gesehen.add(kennung)
+        gefunden.append(
+            {
+                "aktenzeichen": az,
+                "land": land,
+                "ort": _ort_aus_url(verweis["url"]),
+                "plz": None,
+                "strasse": None,
+                "objektart": None,
+                "verkehrswert": preis,
+                "termin": None,
+                "gericht": None,
+                "url": verweis["url"] or None,
+                "titel": text or None,
+                "flaeche": None,
+                "aufgehoben": None,
+                "pdf_links": [],
+                "quelle": "html",
+                "roh": text[:2000],
+            }
+        )
+    return gefunden
+
+
+def _ort_aus_url(url: str | None) -> str | None:
+    """Zieht den Ort aus einem Pfad wie /sachsen/0003K0025-2024-zwickau."""
+    if not url:
+        return None
+    teil = url.rstrip("/").rsplit("/", 1)[-1]
+    stuecke = teil.split("-")
+    if len(stuecke) >= 2 and stuecke[-1] and not stuecke[-1].isdigit():
+        return stuecke[-1].replace("_", " ").title()
+    return None
+
+
+def parse_liste(html: str, land: str) -> list[dict[str, Any]]:
+    """Objekte einer Trefferlistenseite.
+
+    Reihenfolge: __NEXT_DATA__, dann die __next_f-Bruchstuecke, dann HTML.
+    Die erste Ebene, die etwas liefert, gewinnt.
+    """
+    if not html:
+        return []
+
+    daten = next_data(html)
+    if daten is not None:
+        gefunden = _aus_json(daten, land)
+        if gefunden:
+            return gefunden
+
+    for stueck in next_flight(html):
+        gefunden = _aus_json(stueck, land)
+        if gefunden:
+            return gefunden
+
+    return _aus_html(html, land)
+
+
+def parse_detail(html: str, land: str | None = None) -> dict[str, Any]:
+    """Felder einer Detailseite.
+
+    Falle 1: Der KI-Analyse-Block ist teilweise Attrappe. Diese Funktion
+    liefert die Rohfelder; welche Abschnitte auswertbar sind, entscheidet
+    der Aufrufer anhand von [kanal] in config.toml. Deshalb wird jeder
+    Abschnitt einzeln zurueckgegeben und nichts vermischt.
+    """
+    ergebnis: dict[str, Any] = {
+        "abschnitte": {},
+        "pdf_links": [],
+        "json": None,
+        "text": "",
+    }
+
+    daten = next_data(html)
+    if daten is None:
+        bruchstuecke = next_flight(html)
+        daten = bruchstuecke if bruchstuecke else None
+    ergebnis["json"] = daten
+
+    if daten is not None:
+        ergebnis["pdf_links"] = _sammle_pdf(daten)
+
+    text = html_zu_text(html)
+    ergebnis["text"] = text
+    ergebnis["abschnitte"] = _abschnitte(text)
+
+    for treffer in re.findall(r'href="([^"]+\.pdf[^"]*)"', html, re.IGNORECASE):
+        if treffer not in ergebnis["pdf_links"]:
+            ergebnis["pdf_links"].append(treffer)
+
+    return ergebnis
+
+
+class _TextLeser(HTMLParser):
+    """Macht aus Markup lesbaren Text, ohne Skripte und Stile."""
+
+    UEBERSPRINGEN = {"script", "style", "noscript", "svg"}
+    BLOCK = {"div", "p", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "section", "table"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.teile: list[str] = []
+        self._stumm = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self.UEBERSPRINGEN:
+            self._stumm += 1
+        elif tag in self.BLOCK:
+            self.teile.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self.UEBERSPRINGEN and self._stumm:
+            self._stumm -= 1
+        elif tag in self.BLOCK:
+            self.teile.append("\n")
+
+    def handle_data(self, daten: str) -> None:
+        if not self._stumm and daten.strip():
+            self.teile.append(daten.strip())
+
+
+def html_zu_text(html: str) -> str:
+    leser = _TextLeser()
+    try:
+        leser.feed(html)
+    except Exception:
+        pass
+    text = " ".join(leser.teile)
+    text = re.sub(r"[ \t]+", " ", text)
+    return re.sub(r"\n\s*\n+", "\n", text.replace(" \n ", "\n")).strip()
+
+
+def _abschnitte(text: str) -> dict[str, str]:
+    """Zerlegt einen Text an bekannten Ueberschriften in Abschnitte."""
+    ueberschriften = list(ZUSTANDS_UEBERSCHRIFTEN) + [
+        "Allgemeine Informationen",
+        "Quellen Beschreibung",
+        "Gerichtsinformationen",
+        "Dateien",
+        "Grundbuch",
+    ]
+    muster = re.compile(
+        r"(" + "|".join(re.escape(u) for u in sorted(ueberschriften, key=len, reverse=True)) + r")",
+        re.IGNORECASE,
+    )
+    stuecke = muster.split(text)
+    abschnitte: dict[str, str] = {}
+    for i in range(1, len(stuecke), 2):
+        name = " ".join(stuecke[i].split())
+        inhalt = " ".join(stuecke[i + 1].split()) if i + 1 < len(stuecke) else ""
+        if name not in abschnitte:
+            abschnitte[name] = inhalt
+    return abschnitte

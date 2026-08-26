@@ -1,0 +1,378 @@
+# ============================================================================
+#  zvgsweep - Regelwerk und Schwellenwerte
+# ----------------------------------------------------------------------------
+#  Grundsatz 3: ALLE Schwellenwerte stehen hier, keiner im Code.
+#  Eine Regelaenderung ist eine Konfigurationsaenderung.
+#
+#  Jede Aenderung an dieser Datei erzeugt beim naechsten Start einen neuen
+#  Regelstand (Datum + SHA-256 dieser Datei). Bewertungen merken sich, unter
+#  welchem Regelstand sie entstanden sind.
+#
+#  Im Add-on liegt diese Datei unter /config/zvg/config.toml und wird von
+#  einem Update NICHT ueberschrieben.
+# ============================================================================
+
+regelstand_begruendung = "Erstfassung nach Projektauftrag"
+
+# ---------------------------------------------------------------------------
+# [kasse] - Was der Nutzer aufbringen kann
+# ---------------------------------------------------------------------------
+[kasse]
+eigenkapital     = 40000.0   # EUR, Barkauf ohne Finanzierung
+mindestreserve   =  9000.0   # EUR, wird nie angetastet
+# Kassengrenze = eigenkapital - mindestreserve = 31.000 EUR
+gebotsschritt    =    10.0   # EUR; Hoechstgebote werden hierauf abgerundet.
+                             # 0 schaltet die Stufung ab (dann volle Euro).
+
+# ---------------------------------------------------------------------------
+# [nebenkosten] - Erwerbsnebenkosten in Prozent des Gebots
+# ---------------------------------------------------------------------------
+#  Gestaffelt nach Gebotshoehe. Der Satz gilt fuer das GESAMTE Gebot,
+#  nicht marginal.
+#
+#  Belegt sind Thueringen/Sachsen-Anhalt (GrESt 5,0 %) und Sachsen
+#  (GrESt 5,5 %, daher jeweils +0,5 PP) - so im Projektauftrag vorgegeben.
+#
+#  ACHTUNG: Brandenburg (GrESt 6,5 %) und Mecklenburg-Vorpommern
+#  (GrESt 6,0 %) sind NICHT belegt, sondern aus der Grunderwerbsteuer
+#  fortgeschrieben (+1 PP je +1 PP GrESt). Vor dem ersten Gebot in diesen
+#  Laendern beim Amtsgericht gegenpruefen. Die Oberflaeche weist darauf hin.
+# ---------------------------------------------------------------------------
+[nebenkosten]
+grenze_hoch    = 20000.0   # ab hier gilt satz_hoch
+grenze_mittel  = 10000.0   # ab hier gilt satz_mittel
+
+[nebenkosten.th]  # Thueringen - belegt
+satz_hoch = 0.070
+satz_mittel = 0.075
+satz_niedrig = 0.079
+belegt = true
+
+[nebenkosten.st]  # Sachsen-Anhalt - belegt
+satz_hoch = 0.070
+satz_mittel = 0.075
+satz_niedrig = 0.079
+belegt = true
+
+[nebenkosten.sn]  # Sachsen - belegt (+0,5 PP)
+satz_hoch = 0.075
+satz_mittel = 0.080
+satz_niedrig = 0.084
+belegt = true
+
+[nebenkosten.bb]  # Brandenburg - ABGELEITET, ungeprueft
+satz_hoch = 0.085
+satz_mittel = 0.090
+satz_niedrig = 0.094
+belegt = false
+
+[nebenkosten.mv]  # Mecklenburg-Vorpommern - ABGELEITET, ungeprueft
+satz_hoch = 0.080
+satz_mittel = 0.085
+satz_niedrig = 0.089
+belegt = false
+
+# ---------------------------------------------------------------------------
+# [gik] - Gesamtinvestitionskosten
+#   GIK = Gebot * (1 + Nebenkostensatz) + Sanierungspuffer + Hausgeldvorrecht
+# ---------------------------------------------------------------------------
+[gik]
+hausgeldvorrecht_anteil = 0.05   # 5 % des Verkehrswerts, Paragraph 10 I Nr. 2 ZVG
+hausgeldvorrecht_nur_bei_wohnungseigentum = true
+
+# ---------------------------------------------------------------------------
+# [sanierung] - Sanierungspuffer, solange kein boG aus dem Gutachten vorliegt
+#   Die Faktoren multiplizieren sich: 3.000 * 1,25 * 2,0 = 7.500
+#   B.10: Weist der Gutachter Instandsetzungskosten als besondere objekt-
+#   spezifische Grundstuecksmerkmale (boG) aus, ersetzt DIESER Betrag den
+#   Puffer vollstaendig - und wird zum Gebot addiert, nicht als im
+#   Verkehrswert enthalten gedacht.
+# ---------------------------------------------------------------------------
+[sanierung]
+puffer_normal              = 3000.0
+puffer_bei_stau            = 6000.0   # nur bei BELEGTEM Instandhaltungsstau
+faktor_denkmal             = 1.25
+faktor_ohne_innenbesichtigung = 2.0
+
+# ---------------------------------------------------------------------------
+# [bewirtschaftung] - Bewirtschaftungsquote b
+#   Rendite = Jahreskaltmiete * (1 - b) / GIK
+# ---------------------------------------------------------------------------
+[bewirtschaftung]
+pauschale        = 0.24    # Regelfall
+pauschale_stau   = 0.27    # bei belegtem Instandhaltungsstau
+# Gerechnete Variante, sobald Hausgeld UND Jahresmiete belegt sind:
+#   b = (hausgeld_monat * 12 * anteil_nicht_umlagefaehig
+#        + verwaltung_fest + ruecklage_anteil * jahresmiete) / jahresmiete
+anteil_nicht_umlagefaehig = 0.35
+verwaltung_fest           = 300.0
+ruecklage_anteil          = 0.02
+
+# ---------------------------------------------------------------------------
+# [rendite] - Zielrendite und Einordnung
+#   KEINE Kaufreife-Note (Paragraph 15). Das ist eine Renditeklasse, sonst nichts.
+# ---------------------------------------------------------------------------
+[rendite]
+ziel          = 0.070   # ab hier: pruefen
+untergrenze   = 0.055   # darunter: ablehnen
+# 0,055 bis 0,070: beobachten
+
+# ---------------------------------------------------------------------------
+# [zvg] - Gesetzliche Grenzen
+# ---------------------------------------------------------------------------
+[zvg]
+grenze_5_10 = 0.50   # Paragraph 85a ZVG: im ERSTEN Termin kein Zuschlag darunter
+grenze_7_10 = 0.70   # Paragraph 74a ZVG: darunter Versagungsantrag moeglich
+sicherheitsleistung_anteil = 0.10   # Paragraph 68 ZVG, 10 % des Verkehrswerts
+
+# ---------------------------------------------------------------------------
+# [boden] - B.9a: Bodenmiete
+#   Bodenmiete = ziel * (faktor_boden * VW + Sanierung)
+#                / ((1 - b) * 12 * Flaeche)
+#
+#   faktor_boden = 0,5 * 1,075 + 0,05 = 0,5875
+#     = Gesamtinvestition am gesetzlichen Boden (5/10), geteilt durch den
+#       Verkehrswert. 1,075 ist der Nebenkostensatz, 0,05 das Hausgeldvorrecht.
+#
+#   B.9b: VW <= (Kassengrenze - Sanierung) / faktor_boden
+# ---------------------------------------------------------------------------
+[boden]
+faktor_boden = 0.5875
+
+# ---------------------------------------------------------------------------
+# [regeln] - Die K.-o.-Regeln B.1 bis B.10
+#   aktiv = false  -> Regel wird gar nicht geprueft
+#   modus = "ko"   -> Verstoss fuehrt zu Status 'abgelehnt'
+#   modus = "warnung" -> Verstoss wird als Warnflagge gefuehrt, nicht abgelehnt
+#
+#   Grundsatz 1: Eine FEHLENDE Angabe fuehrt NIE zur Ablehnung.
+#   Sie fuehrt immer zu Status 'unvollstaendig' und in die Handpruefung.
+# ---------------------------------------------------------------------------
+[regeln.b1]
+# OFFENE ENTSCHEIDUNG DES NUTZERS.
+# An vier belegten Datenpunkten (Hausgeld 4,27-6,28 EUR/m2) lehnt diese Regel
+# das gesamte Suchsegment ab, weil sie das Hausgeld EINSCHLIESSLICH
+# umlagefaehiger Heizkosten gegen die KALTmiete stellt.
+# Bis der Nutzer entschieden hat: Warnflagge, kein Ausschluss.
+# Umstellen auf modus = "ko" erst nach Eintrag in [[entscheidung]].
+aktiv = true
+modus = "warnung"
+titel = "Hausgeld <= 45 % der Kaltmiete"
+schwelle = 0.45
+
+[regeln.b2]
+aktiv = true
+modus = "ko"
+titel = "Gesamtinvestition <= Kassengrenze"
+
+[regeln.b3]
+aktiv = true
+modus = "ko"
+titel = "Ist-Miete belegt"
+
+[regeln.b4]
+aktiv = true
+modus = "ko"
+titel = "Ruecklage und WEG-Protokolle der letzten drei Jahre eingesehen"
+jahre = 3
+
+[regeln.b5]
+aktiv = true
+modus = "ko"
+titel = "Energieeffizienzklasse besser als F"
+# Zulaessig sind die Klassen davor; F, G und H reissen die Regel.
+verboten = ["F", "G", "H"]
+
+[regeln.b6]
+aktiv = true
+modus = "ko"
+titel = "Gemeinde >= 15.000 Einwohner"
+mindest_einwohner = 15000
+
+[regeln.b7]
+aktiv = true
+modus = "rechnung"   # kein K.o., sondern ein Rechenschritt
+titel = "Leerstand -> Mietansatz halbieren"
+faktor = 0.5
+
+[regeln.b8]
+aktiv = true
+modus = "ko"
+titel = "Wohnung in sich abgeschlossen"
+# Textmuster, die die Regel reissen lassen (Kleinschreibung, Teilstring):
+muster_nicht_abgeschlossen = [
+  "nicht in sich abgeschlossen",
+  "nicht abgeschlossen",
+  "keine abgeschlossenheit",
+  "abgeschlossenheitsbescheinigung fehlt",
+  "abgeschlossenheit nicht",
+  "fehlende abgeschlossenheit",
+]
+
+[regeln.b9]
+aktiv = true
+modus = "ko"
+titel = "Bodenmiete <= Marktuntergrenze (a) und VW-Obergrenze (b)"
+
+[regeln.b10]
+aktiv = true
+modus = "rechnung"
+titel = "boG des Gutachters ersetzt den Sanierungspuffer"
+
+# ---------------------------------------------------------------------------
+# [sweep] - Abruf
+# ---------------------------------------------------------------------------
+[sweep]
+laender          = ["sachsen", "sachsen-anhalt", "thueringen", "brandenburg", "mecklenburg-vorpommern"]
+laufzeit         = "05:30"    # taeglicher Lauf, lokale Zeit
+abstand_sekunden = 1.5        # Paragraph 13: ein Abruf alle 1,5 Sekunden
+kontakt          = "kontakt@example.org"   # ECHTE Adresse in den Add-on-Optionen setzen
+user_agent       = "zvgsweep/0.1 (+{kontakt})"
+zeitueberschreitung = 30
+max_seiten       = 40         # Sicherung gegen Endlosblaettern
+robots_pruefen   = true       # Paragraph 13: robots.txt vor dem ersten Lauf pruefen und
+                              # respektieren. Untersagt sie den Zugriff, bricht der
+                              # Lauf ab und meldet es.
+
+[sweep.quellen]
+basis = "https://zvgscout.com"
+[sweep.quellen.landcode]
+sachsen                 = "b_land_14"
+"sachsen-anhalt"        = "b_land_15"
+thueringen              = "b_land_16"
+brandenburg             = "b_land_12"
+"mecklenburg-vorpommern" = "b_land_13"
+
+# ---------------------------------------------------------------------------
+# [kanal] - Falle 1: Der KI-Analyse-Block ist teilweise Attrappe.
+#   Belegte Falschangaben: Goerlitz "Vermietet: Nein" gegen Gutachtenzitat
+#   "vermietet" auf derselben Seite; Plauen "Denkmalschutz: Ja" gegen ein
+#   ausdrueckliches Nein im Gutachten; Koethen "Vermietet: Nein" gegen
+#   "teilweise vermietet". Dazu auf jeder Seite "Buroflaeche 85 m2" und
+#   "Anzahl der Schlafzimmer: 85".
+#   Auswertbar sind nur die hier gelisteten Abschnitte.
+# ---------------------------------------------------------------------------
+[kanal]
+auswertbare_abschnitte = [
+  "Allgemeine Informationen",
+  "Quellen Beschreibung",
+  "Gerichtsinformationen",
+  "Dateien",
+]
+# Traegt das KI-Label, enthielt bisher aber echte Werte:
+# uebernehmen und als ungeprueft markieren.
+abschnitte_ungeprueft = ["Grundbuch"]
+# Werte, die als Attrappe bekannt sind und verworfen werden:
+attrappen_werte = ["85"]
+attrappen_felder = ["Buroflaeche", "Bürofläche", "Anzahl der Schlafzimmer"]
+# Falle 3: als Objektart wertlos, geht immer in die Handpruefung.
+objektart_wertlos = ["sonstiges", "sonstige", "unbekannt", ""]
+# Falle 4: aufgehobene Termine erkennen und markieren.
+muster_aufgehoben = ["aufgehoben", "abgesetzt", "einstweilen eingestellt", "aufgehobener termin", "termin entfallen"]
+
+# ---------------------------------------------------------------------------
+# [gutachten] - Phase 2: Gutachtenleser
+# ---------------------------------------------------------------------------
+[gutachten]
+pdftotext        = "pdftotext"
+pdftotext_optionen = ["-layout", "-enc", "UTF-8"]
+max_seiten_llm   = 80
+# Ein Feld ohne woertliches, im PDF-Text auffindbares Zitat wird verworfen.
+zitat_pflicht    = true
+# Wie aehnlich das Zitat dem PDF-Text mindestens sein muss (0..1).
+zitat_mindestaehnlichkeit = 0.90
+
+# ---------------------------------------------------------------------------
+# [llm] - Anthropic-Schnittstelle
+#   Schluessel NICHT hier, sondern als Umgebungsvariable ANTHROPIC_API_KEY
+#   bzw. als Add-on-Option (die sie in die Umgebung schreibt).
+# ---------------------------------------------------------------------------
+[llm]
+aktiv          = true
+modell         = "claude-opus-5"
+modell_ersatz  = "claude-opus-4-8"   # nur bei stop_reason = "refusal"
+max_tokens     = 16000
+# Denkstufe: low | medium | high | xhigh | max
+aufwand_extraktion = "high"    # Feldextraktion aus dem Gutachten
+aufwand_fliesstext = "medium"  # Risiken und Einordnungen im Dossier
+denken         = "adaptive"    # adaptive | aus
+zeitueberschreitung = 600
+max_wiederholungen = 2
+# Kosten begrenzen: hoechstens so viele PDF-Auswertungen je Lauf.
+max_pdf_je_lauf = 25
+
+# ---------------------------------------------------------------------------
+# [referenz] - Referenzwerte
+#   ist_belegt trennt gemessene von angenommenen Werten. Ohne diese Trennung
+#   wird aus einer Schaetzung nach drei Wochen ein Fakt.
+# ---------------------------------------------------------------------------
+[referenz]
+# Faellt keine belegte Marktuntergrenze fuer den Ort an, bleibt B.9a
+# UNGEPRUEFT (-> unvollstaendig). Es wird NICHT geschaetzt.
+mietspiegel_hoechstalter_tage = 1095   # 3 Jahre
+
+# ---------------------------------------------------------------------------
+# [aufgaben] - Fristen, die sich aus Terminen ergeben (Paragraph 11)
+# ---------------------------------------------------------------------------
+[aufgaben]
+akteneinsicht_ab_tagen        = 30   # Termin naeher als 30 Tage
+akteneinsicht_frist_vor_termin = 14
+weg_protokolle_nach_tagen     = 2    # nach erledigter Akteneinsicht
+sicherheitsleistung_vor_termin = 10
+bestaetigung_ab_tagen         = 7
+
+# ---------------------------------------------------------------------------
+# [ablage] - Wo was liegt
+# ---------------------------------------------------------------------------
+[ablage]
+datenbank   = "/data/zvg.sqlite3"
+konfig_dir  = "/config/zvg"
+berichte    = "/share/zvg"
+dokumente   = "/config/zvg/dokumente"
+git_aktiv   = true
+git_name    = "zvgsweep"
+git_email   = "zvgsweep@localhost"
+
+# ---------------------------------------------------------------------------
+# [web] - Oberflaeche
+# ---------------------------------------------------------------------------
+[web]
+port = 8099
+# Ingress setzt den Header X-Ingress-Path. Alle Links werden relativ dazu
+# gebaut. Ausserhalb von HA ist der Praefix leer.
+ingress_header = "X-Ingress-Path"
+
+# ---------------------------------------------------------------------------
+# [homeassistant] - gekapselt in ha_client.py, die Anwendung laeuft auch ohne
+# ---------------------------------------------------------------------------
+[homeassistant]
+aktiv = true
+# Im Add-on: http://supervisor/core/api, Token aus SUPERVISOR_TOKEN.
+basis_url = "http://supervisor/core/api"
+# HA-Grenze: state <= 255 Zeichen. Niemals die Objektliste dorthin schreiben.
+max_state_zeichen = 255
+# HA-Grenze: Attribute landen im Recorder. Hoechstens so viele Objekte.
+max_objekte_je_attribut = 10
+benachrichtigung_dienst = "persistent_notification/create"
+# Nur bei neuen Treffern und bei fehlgeschlagenen Laeufen. Nicht taeglich.
+benachrichtigen_bei_treffer = true
+benachrichtigen_bei_fehler  = true
+benachrichtigen_taeglich    = false
+
+# ---------------------------------------------------------------------------
+# [gutachten.grenzen] - Plausibilitaetsgrenzen fuer die Feldextraktion
+#   Ein Wert AUSSERHALB dieser Grenzen wird VERWORFEN, nicht zurechtgebogen.
+#   Ein falscher Wert ist schlimmer als gar keiner (Grundsatz 2).
+#   Belegter Anlass: In Plauen las das Mietmuster die Tabellenzeile
+#   "Rohertragsvervielfaeltiger (Verkehrswert / Jahreskaltmiete) 4,54"
+#   als Jahresmiete - ein Fehler um das Dreissigfache.
+# ---------------------------------------------------------------------------
+[gutachten.grenzen]
+flaeche          = [8.0, 400.0]        # m2
+jahresmiete      = [600.0, 60000.0]    # EUR/Jahr
+monatsmiete      = [50.0, 5000.0]      # EUR/Monat
+hausgeld         = [20.0, 1500.0]      # EUR/Monat
+vervielfaeltiger = [1.0, 40.0]
+bog              = [100.0, 500000.0]   # EUR
+verkehrswert     = [500.0, 5000000.0]  # EUR
+baujahr          = [1600, 2100]
