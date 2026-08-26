@@ -506,8 +506,10 @@ setzt ihn auf offen zurück.</p></details>"""
 <tr><td>Jahreskaltmiete</td><td class="zahl">{euro(z["jahreskaltmiete"])}</td><td></td></tr>
 <tr><td>Bewirtschaftungsquote b</td><td class="zahl">{prozent(z["b"])}</td>
     <td>{e(b_gerechnet.replace(" · ", ""))}</td></tr>
-<tr><td>Rendite</td><td class="zahl">{prozent(z["rendite"], 2)}</td>
-    <td>Ziel {prozent(self.k("rendite.ziel"), 1)}</td></tr>
+<tr><td>Rendite am gesetzlichen Boden (5/10)</td>
+    <td class="zahl">{prozent(z["rendite"], 2)}</td>
+    <td>Ziel {prozent(self.k("rendite.ziel"), 1)} &middot; der bestmögliche Fall,
+        nicht die Rendite beim Höchstgebot</td></tr>
 <tr><td>Bodenmiete (B.9a)</td><td class="zahl">{zahl(z["bodenmiete"], 2, "€/m²")}</td><td></td></tr>
 <tr><td>Verkehrswert-Obergrenze (B.9b)</td><td class="zahl">{euro(z["vw_obergrenze"])}</td><td></td></tr>
 </tbody></table></div></div>"""

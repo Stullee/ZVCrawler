@@ -441,6 +441,74 @@ def _feldabdeckung(ablage: Any) -> str:
     return "\n".join(teile)
 
 
+def _streuung(ablage: Any) -> str:
+    """Streuen die gerechneten Werte ueberhaupt?
+
+    Anlass: im ersten Betriebsbericht stand fuer alle 791 Objekte dasselbe
+    Hoechstgebot. Die Bewertung lief korrekt - ihr fehlten nur die
+    Eingaben, und ohne sie faellt jede abgeleitete Groesse auf denselben
+    Wert zusammen. Ein Rechenwert ohne Streuung ist entweder eine
+    Konstante oder ein Hinweis auf fehlende Daten. Beides gehoert gesagt.
+    """
+    gesamt = ablage.wert(
+        "SELECT count(*) FROM bewertung b"
+        " WHERE b.id = (SELECT max(id) FROM bewertung WHERE objekt_id = b.objekt_id)"
+    ) or 0
+    if not gesamt:
+        return "_Keine Bewertungen._"
+
+    groessen = (
+        ("hoechstgebot", "Höchstgebot", 0),
+        ("gik", "Gesamtinvestition", 0),
+        ("rendite", "Rendite", 4),
+        ("b", "Bewirtschaftungsquote", 3),
+        ("b_gerechnet", "b gerechnet", 3),
+        ("sanierungspuffer", "Sanierungspuffer", 0),
+        ("jahreskaltmiete", "Jahreskaltmiete", 0),
+        ("bodenmiete", "Bodenmiete", 2),
+        ("mindestgebot_5_10", "Mindestgebot 5/10", 0),
+    )
+    teile = [f"Über **{gesamt}** Objekte, jeweils die jüngste Bewertung:", "",
+             "| Größe | mit Wert | verschieden | kleinster | größter | |",
+             "|---|---:|---:|---:|---:|---|"]
+
+    for spalte, name, stellen in groessen:
+        zeile = ablage.eine(
+            f"SELECT count({spalte}) AS mit_wert, count(DISTINCT {spalte}) AS verschieden,"
+            f"       min({spalte}) AS klein, max({spalte}) AS gross"
+            "  FROM bewertung b"
+            " WHERE b.id = (SELECT max(id) FROM bewertung WHERE objekt_id = b.objekt_id)"
+        )
+        mit_wert = zeile["mit_wert"] or 0
+        verschieden = zeile["verschieden"] or 0
+
+        if mit_wert == 0:
+            merker = " **← nirgends gerechnet**"
+            klein = gross = "—"
+        elif verschieden == 1:
+            merker = " **← überall derselbe Wert**"
+            klein = gross = f"{zeile['klein']:.{stellen}f}"
+        else:
+            merker = ""
+            klein = f"{zeile['klein']:.{stellen}f}"
+            gross = f"{zeile['gross']:.{stellen}f}"
+        teile.append(f"| {name} | {mit_wert} | {verschieden} | {klein} | {gross} |{merker}|")
+
+    stumpf = [name for spalte, name, _ in groessen
+              if (ablage.wert(
+                  f"SELECT count({spalte}) FROM bewertung b"
+                  " WHERE b.id = (SELECT max(id) FROM bewertung WHERE objekt_id = b.objekt_id)"
+              ) or 0) == 0]
+    if stumpf:
+        teile += ["", f"**{len(stumpf)} Größe(n) werden nirgends gerechnet:** "
+                      f"{', '.join(stumpf)}.", "",
+                  "Das ist kein Fehler der Rechnung, sondern fehlende Eingaben — siehe",
+                  "*Feldabdeckung*. Ohne Ist-Miete gibt es keine Rendite, ohne Wohnfläche",
+                  "keine Bodenmiete, ohne Hausgeld nur die pauschale",
+                  "Bewirtschaftungsquote. Geschätzt wird nichts."]
+    return "\n".join(teile)
+
+
 def _laender(ablage: Any) -> str:
     zeilen = ablage.alle(
         "SELECT land, count(*) AS anzahl, max(gesehen_am) AS zuletzt,"
@@ -711,6 +779,7 @@ def erzeuge(k: Any, ablage: Any, *, voll: bool = False,
         ("Bestand", lambda: _zahlen(ablage)),
         ("Verteilung je Bundesland", lambda: _laender(ablage)),
         ("Feldabdeckung", lambda: _feldabdeckung(ablage)),
+        ("Streuung der Rechenwerte", lambda: _streuung(ablage)),
         ("Was die Quelle liefert", lambda: _quellfelder(ablage)),
         ("Status der Objekte", lambda: _status(ablage)),
         ("Ablehnungen nach Regel", lambda: _ablehnungsgruende(ablage)),

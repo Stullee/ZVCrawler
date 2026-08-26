@@ -275,9 +275,83 @@ class TestFerndiagnose(unittest.TestCase):
     def test_abschnitte_stehen_im_bericht(self) -> None:
         text = diagnose.erzeuge(self.k, self.ablage)
         for abschnitt in ("Verteilung je Bundesland", "Feldabdeckung",
-                          "Was die Quelle liefert"):
+                          "Streuung der Rechenwerte", "Was die Quelle liefert"):
             with self.subTest(abschnitt=abschnitt):
                 self.assertIn(f"## {abschnitt}", text)
+
+
+class TestStreuung(unittest.TestCase):
+    """Streuen die gerechneten Werte, oder steht ueberall dasselbe?
+
+    Anlass: im ersten Betriebsbericht stand fuer alle 791 Objekte dasselbe
+    Hoechstgebot. Der Bericht sagte nicht, dass das auffaellig ist.
+    """
+
+    def setUp(self) -> None:
+        import regeln
+        from regeln import Herkunft, Objekt
+        self.k = lade()
+        self.verzeichnis = tempfile.TemporaryDirectory()
+        self.ablage = db.Ablage(Path(self.verzeichnis.name) / "t.sqlite3")
+        self.regelstand_id, _ = self.ablage.regelstand_sichern(self.k.regelstand())
+        self._regeln, self._Objekt, self._Herkunft = regeln, Objekt, Herkunft
+
+    def tearDown(self) -> None:
+        self.ablage.schliessen()
+        self.verzeichnis.cleanup()
+
+    def _anlegen(self, nummer: int, **zusatz) -> None:
+        felder = {"aktenzeichen": f"{nummer} K 1/25", "land": "sachsen-anhalt",
+                  "verkehrswert": zusatz.get("verkehrswert")}
+        objekt_id, _ = self.ablage.objekt_sichern(felder, {"verkehrswert": "trefferliste"})
+        objekt = self._Objekt(aktenzeichen=felder["aktenzeichen"], land="sachsen-anhalt",
+                              **zusatz)
+        if zusatz.get("ist_miete_jahr"):
+            objekt.quellen = {"ist_miete": self._Herkunft.GUTACHTEN}
+        self.ablage.bewertung_sichern(
+            objekt_id, self._regeln.bewerte(objekt, self.k), self.regelstand_id)
+
+    def test_hungernde_bewertung_wird_benannt(self) -> None:
+        """Nur Verkehrswert - alles Abgeleitete faellt zusammen."""
+        for nummer, vw in enumerate((20000.0, 36000.0, 43000.0)):
+            self._anlegen(nummer, verkehrswert=vw)
+        text = diagnose._streuung(self.ablage)
+        self.assertIn("nirgends gerechnet", text)
+        self.assertIn("Rendite", text)
+        self.assertIn("Geschätzt wird nichts", text)
+
+    def test_konstante_groesse_wird_benannt(self) -> None:
+        for nummer, vw in enumerate((20000.0, 36000.0, 43000.0)):
+            self._anlegen(nummer, verkehrswert=vw)
+        zeile = next(z for z in diagnose._streuung(self.ablage).splitlines()
+                     if z.startswith("| Sanierungspuffer "))
+        self.assertIn("überall derselbe Wert", zeile)
+
+    def test_streuende_groesse_wird_nicht_bemaengelt(self) -> None:
+        for nummer, vw in enumerate((20000.0, 36000.0, 43000.0)):
+            self._anlegen(nummer, verkehrswert=vw)
+        zeile = next(z for z in diagnose._streuung(self.ablage).splitlines()
+                     if z.startswith("| Gesamtinvestition "))
+        self.assertNotIn("←", zeile)
+
+    def test_mit_vollstaendigen_daten_streut_alles(self) -> None:
+        for nummer, (vw, flaeche, miete, hausgeld) in enumerate((
+            (20000.0, 48.0, 3100.0, 95.0),
+            (43000.0, 72.5, 4900.0, 140.0),
+            (35600.0, 61.0, 4200.0, 180.0),
+        )):
+            self._anlegen(nummer, verkehrswert=vw, flaeche=flaeche,
+                          ist_miete_jahr=miete, hausgeld_monat=hausgeld,
+                          objektart="Eigentumswohnung", einwohner=226186)
+        text = diagnose._streuung(self.ablage)
+        self.assertNotIn("nirgends gerechnet", text)
+        for groesse in ("Rendite", "Bodenmiete", "Jahreskaltmiete", "b gerechnet"):
+            zeile = next(z for z in text.splitlines() if z.startswith(f"| {groesse} "))
+            with self.subTest(groesse=groesse):
+                self.assertNotIn("←", zeile, f"{groesse} sollte streuen")
+
+    def test_ohne_bewertungen(self) -> None:
+        self.assertIn("Keine Bewertungen", diagnose._streuung(self.ablage))
 
 
 class TestVorlageErneuern(unittest.TestCase):
