@@ -969,7 +969,6 @@ class Dienst:
         self.k = k
         self.ablage = ablage
         self.ansichten = Ansichten(k, ablage)
-        self._lauf_laeuft = threading.Lock()
         self.letzter_fehler: str | None = None
         self.meldung: str | None = None
 
@@ -1017,19 +1016,24 @@ class Dienst:
         Der Lauf muss von Hand ausloesbar sein - Knopf in der Oberflaeche
         und Webhook fuer HA-Automationen.
         """
-        if not self._lauf_laeuft.acquire(blocking=False):
+        # Die Sperre sitzt in zvgsweep und gilt fuer JEDEN Ausloeser -
+        # Zeitplan, Knopf, Webhook und --sofort. Sie hier zu halten hiesse,
+        # dass der Zeitplan sie nicht kennt.
+        from zvgsweep import laeuft_gerade
+        if laeuft_gerade():
             return "Es laeuft bereits ein Suchlauf."
 
         def arbeit() -> None:
             try:
-                from zvgsweep import Sweep
-                Sweep(self.k, self.ablage).lauf()
+                from zvgsweep import LaeuftBereits, Sweep
+                try:
+                    Sweep(self.k, self.ablage).lauf()
+                except LaeuftBereits:
+                    return
                 self.letzter_fehler = None
             except Exception as fehler:      # noqa: BLE001
                 self.letzter_fehler = f"{type(fehler).__name__}: {fehler}"
                 log.exception("Suchlauf aus der Oberflaeche fehlgeschlagen")
-            finally:
-                self._lauf_laeuft.release()
 
         threading.Thread(target=arbeit, name="zvg-lauf", daemon=True).start()
         return "Suchlauf gestartet."

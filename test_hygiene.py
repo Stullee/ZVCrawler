@@ -682,3 +682,181 @@ class TestDokumentart(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestNebenlaeufigkeit(unittest.TestCase):
+    """Eine geteilte sqlite3-Verbindung war der schwerste Befund der
+    Codepruefung. Die Transaktion gehoert der VERBINDUNG, nicht dem Thread;
+    check_same_thread=False schaltet nur Pythons Warnung ab.
+
+    Gemessen vor der Reparatur, drei produktnahe Durchgaenge:
+      IntegrityError: FOREIGN KEY constraint failed   nach 8 von 400
+      OperationalError: cannot commit                 nach 16 von 400
+      vier schreibende Threads: 893 von 1200 Zeilen verloren
+    """
+
+    def setUp(self) -> None:
+        self.ordner = tempfile.TemporaryDirectory()
+        self.addCleanup(self.ordner.cleanup)
+        self.k = konfig.lade("config.toml")
+        self.ablage = _ablage(Path(self.ordner.name) / "zvg.sqlite3")
+        self.addCleanup(self.ablage.schliessen)
+        self.regelstand_id, _ = self.ablage.regelstand_sichern(self.k.regelstand())
+
+    def test_jeder_thread_hat_seine_eigene_verbindung(self) -> None:
+        import threading as _t
+
+        gesehen: list[int] = []
+        gesehen.append(id(self.ablage.verbindung))
+
+        def im_faden() -> None:
+            gesehen.append(id(self.ablage.verbindung))
+
+        faden = _t.Thread(target=im_faden)
+        faden.start()
+        faden.join()
+        self.assertEqual(len(set(gesehen)), 2, "Beide Threads teilen sich eine Verbindung.")
+
+    def test_zwei_schreiber_verlieren_nichts(self) -> None:
+        import threading as _t
+        import regeln
+
+        fehler: list[str] = []
+
+        def objekte() -> None:
+            try:
+                for i in range(60):
+                    objekt_id, _ = self.ablage.objekt_sichern(
+                        {"aktenzeichen": f"N {i}/26", "land": "sachsen",
+                         "ort": "Plauen", "verkehrswert": 20000.0 + i},
+                        {"verkehrswert": "trefferliste"})
+                    objekt = regeln.Objekt(
+                        aktenzeichen=f"N {i}/26", land="sachsen", ort="Plauen",
+                        verkehrswert=20000.0 + i, einwohner=60000)
+                    self.ablage.bewertung_sichern(
+                        objekt_id, regeln.bewerte(objekt, self.k), self.regelstand_id)
+                    self.ablage.termin_sichern(objekt_id, "2026-10-15", "AG Plauen")
+            except Exception as f:               # noqa: BLE001
+                fehler.append(f"objekte: {type(f).__name__}: {f}")
+
+        def entscheidungen() -> None:
+            try:
+                for i in range(60):
+                    self.ablage.entscheidung_sichern(
+                        thema=f"Notiz {i}", entscheidung="angesehen", begruendung="")
+            except Exception as f:               # noqa: BLE001
+                fehler.append(f"entscheidungen: {type(f).__name__}: {f}")
+
+        faeden = [_t.Thread(target=objekte), _t.Thread(target=entscheidungen)]
+        for faden in faeden:
+            faden.start()
+        for faden in faeden:
+            faden.join()
+
+        self.assertEqual(fehler, [])
+        self.assertEqual(self.ablage.wert("SELECT count(*) FROM objekt"), 60)
+        self.assertEqual(self.ablage.wert("SELECT count(*) FROM bewertung"), 60)
+        self.assertEqual(self.ablage.wert("SELECT count(*) FROM termin"), 60)
+        self.assertEqual(self.ablage.wert("SELECT count(*) FROM entscheidung"), 60)
+
+    def test_fremdschluessel_gelten_je_verbindung(self) -> None:
+        """PRAGMA foreign_keys wirkt auf die Verbindung, nicht auf die Datei -
+        eine neue Thread-Verbindung muss es selbst setzen."""
+        import threading as _t
+
+        ergebnis: list[int] = []
+
+        def im_faden() -> None:
+            ergebnis.append(
+                self.ablage.verbindung.execute("PRAGMA foreign_keys").fetchone()[0])
+
+        faden = _t.Thread(target=im_faden)
+        faden.start()
+        faden.join()
+        self.assertEqual(ergebnis, [1])
+
+
+class TestLaufsperre(unittest.TestCase):
+    """Vorher lebte die Sperre im Webdienst, und der Zeitplan kannte sie
+    nicht - zwei Laeufe gleichzeitig waren jederzeit moeglich."""
+
+    def test_nur_einer_kommt_durch(self) -> None:
+        import threading as _t
+        import zvgsweep
+
+        durch, abgewiesen = [], []
+
+        def versuch(nummer: int) -> None:
+            try:
+                with zvgsweep.laufsperre():
+                    durch.append(nummer)
+                    _t.Event().wait(0.2)
+            except zvgsweep.LaeuftBereits:
+                abgewiesen.append(nummer)
+
+        faeden = [_t.Thread(target=versuch, args=(i,)) for i in range(4)]
+        for faden in faeden:
+            faden.start()
+        for faden in faeden:
+            faden.join()
+
+        self.assertEqual(len(durch), 1)
+        self.assertEqual(len(abgewiesen), 3)
+        self.assertFalse(zvgsweep.laeuft_gerade(), "Die Sperre wurde nicht freigegeben.")
+
+    def test_nach_einer_ausnahme_ist_sie_wieder_frei(self) -> None:
+        import zvgsweep
+
+        with self.assertRaises(ValueError):
+            with zvgsweep.laufsperre():
+                raise ValueError("mittendrin")
+        self.assertFalse(zvgsweep.laeuft_gerade())
+
+
+class TestAbgebrocheneLaeufe(unittest.TestCase):
+    """Ein hart gestorbener Prozess (SIGKILL, Speichermangel,
+    Containerneustart) hinterliess eine Lauf-Zeile auf 'laeuft'. Die
+    Oberflaeche zeigte sie dauerhaft als laufend, und der Fehlersensor
+    blieb aus - ein still gescheiterter Lauf."""
+
+    def setUp(self) -> None:
+        self.ordner = tempfile.TemporaryDirectory()
+        self.addCleanup(self.ordner.cleanup)
+        self.pfad = Path(self.ordner.name) / "zvg.sqlite3"
+
+    def test_beim_start_geschlossen_und_gemeldet(self) -> None:
+        ablage = _ablage(self.pfad)
+        for _ in range(3):
+            ablage.lauf_beginnen()
+        ablage.schliessen()
+
+        wieder = _ablage(self.pfad)
+        self.addCleanup(wieder.schliessen)
+        self.assertEqual(
+            wieder.wert("SELECT count(*) FROM lauf WHERE status = 'laeuft'"), 0)
+        self.assertEqual(
+            wieder.wert("SELECT count(*) FROM lauf WHERE status = 'abgebrochen'"), 3)
+        self.assertTrue(any(was.startswith("lauf:") for was in wieder.aufgeraeumt),
+                        f"Nicht gemeldet: {wieder.aufgeraeumt}")
+
+    def test_ein_fertiger_lauf_bleibt_fertig(self) -> None:
+        ablage = _ablage(self.pfad)
+        lauf_id = ablage.lauf_beginnen()
+        ablage.lauf_beenden(lauf_id, status="fertig", gesichtet=800)
+        ablage.schliessen()
+
+        wieder = _ablage(self.pfad)
+        self.addCleanup(wieder.schliessen)
+        self.assertEqual(wieder.wert("SELECT status FROM lauf"), "fertig")
+
+    def test_eine_vorhandene_meldung_bleibt_stehen(self) -> None:
+        ablage = _ablage(self.pfad)
+        lauf_id = ablage.lauf_beginnen()
+        with ablage.schreiben() as verbindung:
+            verbindung.execute("UPDATE lauf SET meldung = ? WHERE id = ?",
+                               ("robots.txt untersagt den Zugriff", lauf_id))
+        ablage.schliessen()
+
+        wieder = _ablage(self.pfad)
+        self.addCleanup(wieder.schliessen)
+        self.assertIn("robots.txt", wieder.wert("SELECT meldung FROM lauf"))

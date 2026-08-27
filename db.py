@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
@@ -291,19 +292,53 @@ class Ablage:
     """Zugriff auf die Datenbank. Absichtlich duenn - kein ORM."""
 
     def __init__(self, pfad: str | Path,
-                 grenzen: dict[str, tuple[float, float]] | None = None) -> None:
+                 grenzen: dict[str, tuple[float, float]] | None = None,
+                 wartegrenze_ms: int = 15_000) -> None:
+        # Alle je angelegten Verbindungen, damit schliessen() sie erreicht.
+        self._alle_verbindungen: list[sqlite3.Connection] = []
         # Die Plausibilitaetsgrenzen kommen aus config.toml (Grundsatz 3).
         # Ohne uebergebene Grenzen wird nur entdoppelt, nicht geprueft - die
         # Ablage erfindet keine Schwellenwerte.
         self.grenzen = dict(grenzen or {})
         self.pfad = Path(pfad)
         self.pfad.parent.mkdir(parents=True, exist_ok=True)
-        self.verbindung = sqlite3.connect(str(self.pfad), check_same_thread=False)
-        self.verbindung.row_factory = sqlite3.Row
-        self.verbindung.executescript(SCHEMA)
+
+        # EINE VERBINDUNG JE THREAD. Eine geteilte Verbindung war der
+        # schwerste Fehler der Codepruefung: die Transaktion gehoert der
+        # VERBINDUNG, nicht dem Thread. check_same_thread=False schaltet nur
+        # Pythons Warnung ab, nicht das Problem. Der commit() des einen
+        # Threads machte die Halbarbeit des anderen dauerhaft, sein
+        # rollback() verwarf sie. Gemessen: von 200 Objekten kamen 4 an,
+        # dazu "FOREIGN KEY constraint failed" aus einer falschen lastrowid.
+        self._oertlich = threading.local()
+        # Zusaetzlich eine Schreibsperre. WAL erlaubt einen Schreiber und
+        # viele Leser; ohne die Sperre laufen zwei Schreiber in
+        # "database is locked" statt sich zu ordnen.
+        self._schreibsperre = threading.RLock()
+        self._wartegrenze_ms = int(wartegrenze_ms)
+
+        verbindung = self.verbindung
+        verbindung.executescript(SCHEMA)
         self._nachruesten()
         self.aufgeraeumt = self._aufraeumen()
-        self.verbindung.commit()
+        verbindung.commit()
+
+    @property
+    def verbindung(self) -> sqlite3.Connection:
+        """Die Verbindung DIESES Threads. Wird beim ersten Zugriff angelegt."""
+        vorhanden = getattr(self._oertlich, "verbindung", None)
+        if vorhanden is None:
+            vorhanden = sqlite3.connect(str(self.pfad), check_same_thread=False,
+                                        timeout=self._wartegrenze_ms / 1000.0)
+            vorhanden.row_factory = sqlite3.Row
+            # Fremdschluessel gelten je Verbindung, nicht je Datei.
+            vorhanden.execute("PRAGMA foreign_keys = ON")
+            vorhanden.execute("PRAGMA journal_mode = WAL")
+            vorhanden.execute(f"PRAGMA busy_timeout = {self._wartegrenze_ms}")
+            self._oertlich.verbindung = vorhanden
+            with self._schreibsperre:
+                self._alle_verbindungen.append(vorhanden)
+        return vorhanden
 
     #: Spalten, die spaeter dazugekommen sind. CREATE TABLE IF NOT EXISTS
     #: ruehrt eine vorhandene Tabelle nicht an - deshalb hier nachziehen.
@@ -396,6 +431,20 @@ class Ablage:
         if zeiger.rowcount > 0:
             bilanz["dokument: pauschale Art zurueckgesetzt"] = int(zeiger.rowcount)
 
+        # Ein Lauf, dessen Prozess hart gestorben ist (SIGKILL, Speichermangel,
+        # Containerneustart), bleibt sonst fuer immer auf 'laeuft'. Die
+        # Oberflaeche zeigt ihn dauerhaft als laufend an, und der Fehlersensor
+        # bleibt aus - ein still gescheiterter Lauf, genau das, was der Sensor
+        # verhindern soll.
+        zeiger = self.verbindung.execute(
+            "UPDATE lauf SET status = 'abgebrochen', ende = ?,"
+            "  meldung = CASE WHEN meldung = '' THEN"
+            "    'Der Dienst wurde beendet, waehrend dieser Lauf lief.'"
+            "    ELSE meldung END"
+            " WHERE status = 'laeuft'", (jetzt(),))
+        if zeiger.rowcount > 0:
+            bilanz["lauf: haengengebliebene Laeufe geschlossen"] = int(zeiger.rowcount)
+
         bilanz.update(self._unhaltbare_werte())
         if bilanz:
             for was, wie_viele in bilanz.items():
@@ -457,16 +506,31 @@ class Ablage:
         return bilanz
 
     def schliessen(self) -> None:
-        self.verbindung.close()
+        """Schliesst die Verbindungen ALLER Threads."""
+        with self._schreibsperre:
+            for verbindung in self._alle_verbindungen:
+                try:
+                    verbindung.close()
+                except sqlite3.Error:
+                    pass
+            self._alle_verbindungen.clear()
+        self._oertlich = threading.local()
 
     @contextmanager
     def schreiben(self) -> Iterator[sqlite3.Connection]:
-        try:
-            yield self.verbindung
-            self.verbindung.commit()
-        except Exception:
-            self.verbindung.rollback()
-            raise
+        """Ein Schreibvorgang, gegen andere Threads abgesichert.
+
+        Die Sperre wird je Vorgang genommen und sofort wieder freigegeben -
+        sie haelt keinen Lauf auf, sie ordnet nur die Schreibzugriffe.
+        """
+        verbindung = self.verbindung
+        with self._schreibsperre:
+            try:
+                yield verbindung
+                verbindung.commit()
+            except Exception:
+                verbindung.rollback()
+                raise
 
     def alle(self, sql: str, *werte: Any) -> list[sqlite3.Row]:
         return list(self.verbindung.execute(sql, werte))

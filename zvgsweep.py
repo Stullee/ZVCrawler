@@ -24,15 +24,17 @@ import csv
 import json
 import logging
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 import urllib.robotparser
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 from urllib.parse import urljoin, urlparse
 
 import aufgaben as aufgaben_modul
@@ -55,6 +57,35 @@ class RobotsVerbot(Exception):
 
 class KontaktFehlt(Exception):
     """Ohne echte Kontaktadresse wird nicht abgerufen (Paragraph 13)."""
+
+
+class LaeuftBereits(Exception):
+    """Es laeuft schon ein Suchlauf."""
+
+
+#: EINE Sperre fuer alle Ausloeser: Zeitplan, Knopf in der Oberflaeche,
+#: Webhook und --sofort. Vorher lebte sie im Webdienst, und der Zeitplan
+#: kannte sie nicht - zwei Laeufe gleichzeitig waren jederzeit moeglich.
+_LAUFSPERRE = threading.Lock()
+
+
+@contextmanager
+def laufsperre() -> Iterator[None]:
+    """Haelt die Lauf-Sperre oder wirft LaeuftBereits.
+
+    Ein zweiter Lauf waehrend des ersten bringt nichts: er sichtet dieselbe
+    Liste, verdoppelt die Netzlast und schreibt gegen denselben Bestand.
+    """
+    if not _LAUFSPERRE.acquire(blocking=False):
+        raise LaeuftBereits("Es laeuft bereits ein Suchlauf.")
+    try:
+        yield
+    finally:
+        _LAUFSPERRE.release()
+
+
+def laeuft_gerade() -> bool:
+    return _LAUFSPERRE.locked()
 
 
 #: Adressen, die keine sind. Die erste steht so in der Auslieferung.
@@ -513,6 +544,12 @@ class Sweep:
     # -- Ganzer Lauf ---------------------------------------------------------
 
     def lauf(self, laender: list[str] | None = None) -> Ergebnis:
+        """Ein vollstaendiger Suchlauf. Nimmt die Sperre selbst - damit gilt
+        sie fuer jeden Ausloeser und nicht nur fuer den Knopf."""
+        with laufsperre():
+            return self._lauf(laender)
+
+    def _lauf(self, laender: list[str] | None = None) -> Ergebnis:
         beginn = time.monotonic()
         ergebnis = Ergebnis()
         laender = laender or [str(x) for x in self.k("sweep.laender")]
@@ -520,11 +557,14 @@ class Sweep:
         # Paragraph 13 zuerst. Der Abrufer wuerde ohnehin abbrechen, aber ohne
         # diese Pruefung entstuende vorher eine Lauf-Zeile, die nie einen
         # Abruf gemacht hat - und die Meldung stuende erst am Ende.
-        if not kontakt_taugt(self.abrufer.kontakt):
+        # Gefragt wird die KONFIGURATION, nicht der Abrufer. Die eigentliche
+        # Sperre sitzt ohnehin im Abrufer und erfasst dort jeden Weg ins Netz.
+        kontakt = str(self.k("sweep.kontakt", ""))
+        if not kontakt_taugt(kontakt):
             raise KontaktFehlt(
-                f"Die Kontaktadresse ist {self.abrufer.kontakt or 'leer'} und damit "
-                "keine echte Adresse. Es wird nichts abgerufen (Paragraph 13). "
-                "Einzutragen in den Add-on-Optionen unter 'kontakt'."
+                f"Die Kontaktadresse ist {kontakt or 'leer'} und damit keine echte "
+                "Adresse. Es wird nichts abgerufen (Paragraph 13). Einzutragen in "
+                "den Add-on-Optionen unter 'kontakt'."
             )
 
         stand = self.k.regelstand()
