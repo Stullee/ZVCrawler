@@ -34,9 +34,23 @@ from typing import Any, Iterator
 # BEIDE Bedingungen - das Aktenzeichen endet auf eine vierstellige
 # Jahreszahl, UND der Rest ist ein vollstaendig gueltiger Preis.
 
-# Ein vollstaendiger deutscher Geldbetrag: 1-3 Stellen, dann Dreiergruppen,
-# optional zwei Nachkommastellen.
-PREIS_TEIL = r"\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?"
+# Ein vollstaendiger deutscher Geldbetrag. ZWEI Schreibweisen, beide belegt:
+#   mit Tausenderpunkt   1.300.000   17.000,50
+#   ohne Tausenderpunkt  8500        950000      22000,00
+#
+# Die zweite fehlte. Folge, gemessen: "0003 K 0025-2024 8500 EUR" wurde zu
+# Aktenzeichen "0003 K 0025-2024 8" und Verkehrswert 500,00 EUR - eine
+# falsche Zahl UND ein falscher Primaerschluessel, und 500 liegt innerhalb
+# der Plausibilitaetsgrenzen. Dasselbe Muster steckt ueber _BETRAG in allen
+# Betragsmustern: "Instandsetzungskosten: 22000 EUR" kam nie an.
+#
+# Die Reihenfolge im Wechsel zaehlt: die gepunktete Schreibweise wird zuerst
+# versucht, sonst risse \d+ bei "1.300.000" schon nach der ersten Eins ab.
+PREIS_TEIL = r"(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d{1,2})?"
+
+#: Kein Ansatz mitten in einer Ziffernfolge. Ohne diesen Blick zurueck
+#: griffe der Rueckfall in "-20248500 EUR" die Ziffern ab dem Jahr.
+_KEINE_ZIFFER_DAVOR = r"(?<![\d.,])"
 
 # Zwei Lesarten, in dieser Reihenfolge geprueft. Beide verlangen, dass der
 # Rest ein VOLLSTAENDIG gueltiger Preis ist (Anker am Zeilenende) - genau das
@@ -70,7 +84,10 @@ MUSTER_AZ_PREIS_LISTE: tuple[re.Pattern[str], ...] = (
     ),
 )
 
-MUSTER_PREIS = re.compile(r"(?P<preis>" + PREIS_TEIL + r")\s*(?:€|EUR|Euro)", re.IGNORECASE)
+MUSTER_PREIS = re.compile(
+    _KEINE_ZIFFER_DAVOR + r"(?P<preis>" + PREIS_TEIL + r")\s*(?:€|EUR|Euro)",
+    re.IGNORECASE,
+)
 
 # Aktenzeichen ohne angeklebten Preis. Belegte Formen aus den vier Exposes:
 #   "0003 K 0025-2024" | "24 K 291/24" | "3 K 25 / 24" | "K 2/25" | "K 34/25"
@@ -151,7 +168,7 @@ def zerlege_preis(text: str) -> tuple[str, float | None]:
 # ueber die halbe Seite.
 
 _ZWISCHEN = r"[\s\S]{0,200}?"          # hoechstens rund zwei Zeilen ueberspringen
-_BETRAG = r"(?P<betrag>" + PREIS_TEIL + r")\s*(?:€|EUR)"
+_BETRAG = _KEINE_ZIFFER_DAVOR + r"(?P<betrag>" + PREIS_TEIL + r")\s*(?:€|EUR)"
 
 #: Instandsetzungskosten als besondere objektspezifische Grundstuecksmerkmale.
 #: Ersetzt nach B.10 den geschaetzten Sanierungspuffer.

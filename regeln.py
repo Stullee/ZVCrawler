@@ -254,13 +254,19 @@ def bewirtschaftungsquote(
     stau_belegt: bool = False,
     hausgeld_monat: float | None = None,
     jahreskaltmiete: float | None = None,
-) -> tuple[float, float | None]:
-    """Gibt (angesetztes b, gerechnetes b oder None) zurueck.
+) -> tuple[float, float | None, str]:
+    """Gibt (angesetztes b, gerechnetes b oder None, Begruendung) zurueck.
 
-    Die gerechnete Quote setzt Hausgeld UND Jahresmiete voraus. Liegt sie vor,
-    wird sie angesetzt (belegt schlaegt pauschal, Grundsatz 4); sonst gilt die
-    Pauschale. Der Auftrag verlangt, die gerechnete Quote im Zweifel
-    danebenzustellen - deshalb wird sie immer mitgegeben.
+    Die gerechnete Quote setzt Hausgeld UND Jahresmiete voraus. Liegt sie vor
+    und ist sie plausibel, wird sie angesetzt (belegt schlaegt pauschal,
+    Grundsatz 4); sonst gilt die Pauschale. Der Auftrag verlangt, die
+    gerechnete Quote im Zweifel danebenzustellen - deshalb wird sie immer
+    mitgegeben, auch wenn sie verworfen wurde.
+
+    Ausserhalb der Grenzen aus config.toml ist die gerechnete Quote keine
+    Quote mehr: uebersteigt das Hausgeld die Kaltmiete, wird (1 - b) negativ
+    und mit ihm Rendite und Bodenmiete. Belegt: Hausgeld 400 EUR gegen
+    Jahresmiete 2.000 EUR ergibt 1,01 und eine Rendite von minus 0,1 Prozent.
     """
     pauschale = float(k("bewirtschaftung.pauschale_stau" if stau_belegt else "bewirtschaftung.pauschale"))
 
@@ -272,7 +278,19 @@ def bewirtschaftungsquote(
             + float(k("bewirtschaftung.ruecklage_anteil")) * jahreskaltmiete
         ) / jahreskaltmiete
 
-    return (gerechnet if gerechnet is not None else pauschale), gerechnet
+    if gerechnet is None:
+        return pauschale, None, f"Pauschale {pauschale:.0%} - Hausgeld oder Miete fehlt"
+
+    grenzen = k("bewirtschaftung.gerechnet_grenzen", None)
+    if grenzen and not (float(grenzen[0]) <= gerechnet <= float(grenzen[1])):
+        return pauschale, gerechnet, (
+            f"Gerechnete Quote {gerechnet:.1%} liegt ausserhalb von "
+            f"{float(grenzen[0]):.0%} bis {float(grenzen[1]):.0%} und ist damit keine "
+            f"Quote mehr. Gerechnet wird mit der Pauschale {pauschale:.0%}; "
+            "die gerechnete Zahl steht daneben, weil sie eine belegte Tatsache "
+            "ueber dieses Objekt ist."
+        )
+    return gerechnet, gerechnet, f"Gerechnet aus Hausgeld und Miete: {gerechnet:.1%}"
 
 
 def hausgeldvorrecht(k: Konfig, verkehrswert: float | None, wohnungseigentum: bool | None) -> float:
@@ -619,6 +637,20 @@ def _ebenenhinweis(ebene: str) -> str:
     return ""
 
 
+def _ist_belegt(objekt: Objekt, feld: str, wert: Any) -> bool:
+    """Traegt dieser Wert? Zahl vorhanden UND Herkunft belegt.
+
+    Grundsatz 2: eine Zahl ohne festgehaltene Herkunft ist keine belegte
+    Zahl. Wer sie gesetzt hat, ist dann nicht nachvollziehbar - und genau
+    daran haengt der Hoechstgebot-Stempel und das Feld in Abschnitt 0 des
+    Dossiers.
+    """
+    if not wert:
+        return False
+    herkunft = objekt.herkunft(feld)
+    return bool(herkunft and herkunft.ist_belegt)
+
+
 def bewerte(
     objekt: Objekt,
     k: Konfig,
@@ -661,12 +693,14 @@ def bewerte(
 
     # --- Miete und Bewirtschaftungsquote -----------------------------------
     miete, mietweg = jahreskaltmiete(k, objekt)
-    b, b_gerechnet = bewirtschaftungsquote(
+    b, b_gerechnet, b_weg = bewirtschaftungsquote(
         k,
         stau_belegt=bool(objekt.instandhaltungsstau),
         hausgeld_monat=objekt.hausgeld_monat,
         jahreskaltmiete=miete,
     )
+    if b_gerechnet is not None and b_gerechnet != b:
+        warnungen.append(b_weg)
 
     # --- Gesetzliche Grenzen ------------------------------------------------
     boden = float(vw) * float(k("zvg.grenze_5_10")) if vw else None
@@ -907,8 +941,12 @@ def bewerte(
         fehlend.append("Objektart")
 
     # --- Status -------------------------------------------------------------
-    hausgeld_belegt = objekt.hausgeld_monat is not None
-    miete_belegt = bool(miete) and bool(objekt.herkunft("ist_miete_jahr") and objekt.herkunft("ist_miete_jahr").ist_belegt)
+    # Beide Felder werden GLEICH streng geprueft: Wert vorhanden UND Herkunft
+    # belegt. Vorher stand beim Hausgeld nur die Anwesenheit - ein
+    # geschaetzter Wert machte den Stempel tragfaehig und fuellte das Feld,
+    # das Paragraph 10 ausdruecklich leer laesst.
+    hausgeld_belegt = _ist_belegt(objekt, "hausgeld_monat", objekt.hausgeld_monat)
+    miete_belegt = _ist_belegt(objekt, "ist_miete_jahr", miete)
     traegt_nicht = not (hausgeld_belegt and miete_belegt)
 
     if any(befund.lehnt_ab for befund in kaskade):
@@ -919,6 +957,14 @@ def bewerte(
         status = Status.TREFFER
     elif klasse == "beobachten":
         status = Status.BEOBACHTEN
+    elif klasse is None:
+        # Keine Rendite, weil keine Miete bekannt ist - das ist eine LUECKE,
+        # kein Nein (Grundsatz 1). Vorher fiel dieser Fall in denselben Zweig
+        # wie eine zu niedrige Rendite und wurde abgelehnt, ohne dass eine
+        # Regel verletzt war und ohne dass eine offene Tatsache dastand.
+        status = Status.UNVOLLSTAENDIG
+        if "Ist-Miete (B.3)" not in fehlend:
+            fehlend.append("Ist-Miete (Rendite nicht berechenbar)")
     else:
         status = Status.ABGELEHNT
 

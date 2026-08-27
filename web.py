@@ -1263,8 +1263,11 @@ class Griff(BaseHTTPRequestHandler):
         ]
         if fehlend:
             stuecke.append(f"<p>Es fehlen <strong>{len(fehlend)}</strong> Einstellungen:</p>")
+            # Vollstaendig, nicht die ersten zwanzig. Eine Liste, die still
+            # abschneidet, verschweigt genau die Einstellung, wegen der die
+            # Seite gerade da ist.
             stuecke.append("<ul>" + "".join(
-                f"<li><code>{e(name)}</code></li>" for name, _ in fehlend[:20]) + "</ul>")
+                f"<li><code>{e(name)}</code></li>" for name, _ in fehlend) + "</ul>")
         stuecke.append(
             "<p>Der Nachtrag setzt nur die <em>fehlenden</em> Schl\u00fcssel; vorhandene "
             "Werte und alle Kommentare bleiben unangetastet, und die bisherige Fassung "

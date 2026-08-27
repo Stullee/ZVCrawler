@@ -349,11 +349,37 @@ class TestB1IstWarnflagge(unittest.TestCase):
         self.assertFalse(b1.lehnt_ab)
 
     def test_gerechnete_quote_steht_daneben(self) -> None:
-        _, gerechnet = regeln.bewirtschaftungsquote(
+        angesetzt, gerechnet, _weg = regeln.bewirtschaftungsquote(
             self.k, hausgeld_monat=250.0, jahreskaltmiete=3000.0)
         self.assertIsNotNone(gerechnet)
         erwartet = (250.0 * 12 * 0.35 + 300.0 + 0.02 * 3000.0) / 3000.0
         self.assertAlmostEqual(gerechnet, erwartet, places=10)
+        self.assertAlmostEqual(angesetzt, erwartet, places=10)
+
+    def test_unplausible_quote_wird_nicht_gerechnet(self) -> None:
+        """Hausgeld 400 EUR gegen Jahresmiete 2.000 EUR ergibt 1,01. Damit
+        wird (1 - b) negativ, die Rendite negativ und die Bodenmiete
+        unberechenbar. Die Pauschale bleibt Rechengrundlage."""
+        angesetzt, gerechnet, weg = regeln.bewirtschaftungsquote(
+            self.k, hausgeld_monat=400.0, jahreskaltmiete=2000.0)
+        self.assertGreater(gerechnet, 1.0)
+        self.assertAlmostEqual(angesetzt, float(self.k("bewirtschaftung.pauschale")))
+        self.assertIn("ausserhalb", weg)
+
+    def test_die_verworfene_quote_steht_trotzdem_da(self) -> None:
+        """Sie ist eine belegte Tatsache ueber das Objekt - das Hausgeld
+        uebersteigt die Kaltmiete. Nur Rechengrundlage ist sie nicht."""
+        objekt = Objekt(aktenzeichen="Q 1/26", land="sachsen", verkehrswert=30000.0,
+                        flaeche=50.0, wohnungseigentum=True, ist_miete_jahr=2000.0,
+                        hausgeld_monat=400.0,
+                        quellen={"ist_miete_jahr": Herkunft.GUTACHTEN,
+                                 "hausgeld": Herkunft.GUTACHTEN})
+        bewertung = regeln.bewerte(objekt, self.k)
+        self.assertGreater(bewertung.b_gerechnet, 1.0)
+        self.assertAlmostEqual(bewertung.b, float(self.k("bewirtschaftung.pauschale")))
+        self.assertTrue(any("ausserhalb" in w for w in bewertung.warnungen))
+        # Und die Folgerechnungen bleiben brauchbar.
+        self.assertGreater(bewertung.rendite, 0.0)
 
 
 class TestMieteHerleitung(unittest.TestCase):
@@ -486,8 +512,84 @@ class TestHoechstgebotStempel(unittest.TestCase):
     def test_mit_beidem_traegt_sie(self) -> None:
         objekt = Objekt(aktenzeichen="X 8/25", land="sachsen", verkehrswert=30000.0,
                         flaeche=50.0, wohnungseigentum=True, ist_miete_jahr=3000.0,
-                        hausgeld_monat=100.0, quellen={"ist_miete_jahr": Herkunft.GUTACHTEN})
+                        hausgeld_monat=100.0,
+                        quellen={"ist_miete_jahr": Herkunft.GUTACHTEN,
+                                 "hausgeld": Herkunft.GUTACHTEN})
         self.assertFalse(regeln.bewerte(objekt, self.k).hoechstgebot_traegt_nicht)
+
+    def test_hausgeld_ohne_herkunft_traegt_nicht(self) -> None:
+        """Beide Felder werden gleich streng geprueft. Vorher stand beim
+        Hausgeld nur die Anwesenheit - eine Zahl ohne festgehaltene Herkunft
+        machte den Stempel tragfaehig und fuellte das Feld, das Paragraph 10
+        ausdruecklich leer laesst."""
+        objekt = Objekt(aktenzeichen="X 9/25", land="sachsen", verkehrswert=30000.0,
+                        flaeche=50.0, wohnungseigentum=True, ist_miete_jahr=3000.0,
+                        hausgeld_monat=100.0,
+                        quellen={"ist_miete_jahr": Herkunft.GUTACHTEN})
+        self.assertTrue(regeln.bewerte(objekt, self.k).hoechstgebot_traegt_nicht)
+
+    def test_geschaetztes_hausgeld_traegt_nicht(self) -> None:
+        objekt = Objekt(aktenzeichen="X 10/25", land="sachsen", verkehrswert=30000.0,
+                        flaeche=50.0, wohnungseigentum=True, ist_miete_jahr=3000.0,
+                        hausgeld_monat=100.0,
+                        quellen={"ist_miete_jahr": Herkunft.GUTACHTEN,
+                                 "hausgeld": Herkunft.GESCHAETZT})
+        self.assertTrue(regeln.bewerte(objekt, self.k).hoechstgebot_traegt_nicht)
+
+
+class TestLueckeIstKeinNein(unittest.TestCase):
+    """Grundsatz 1: fehlende Angaben fuehren NIE zur Ablehnung.
+
+    Belegt: ein vollstaendig gepflegtes Objekt ohne Miete stand auf
+    'abgelehnt' - ohne verletzte Regel und ohne offene Tatsache. Die
+    Renditeklasse war None und fiel in denselben Zweig wie eine zu
+    niedrige Rendite.
+    """
+
+    def setUp(self) -> None:
+        import copy
+        k = lade()
+        daten = copy.deepcopy(k.daten)
+        # B.1 und B.3 abgeschaltet - sonst verdeckt deren OFFEN den Fall.
+        daten["regeln"]["b1"]["aktiv"] = False
+        daten["regeln"]["b3"]["aktiv"] = False
+        self.k = konfig.Konfig(daten, k.pfad)
+
+    def _objekt(self, **zusatz):
+        felder = dict(aktenzeichen="L 1/26", land="sachsen", ort="Plauen",
+                      einwohner=60000, objektart="Eigentumswohnung",
+                      verkehrswert=17000.0, flaeche=60.0, energieklasse="C",
+                      denkmal=False, innenbesichtigung=True, leerstand=False,
+                      abgeschlossen=True, weg_protokolle_eingesehen=True,
+                      ruecklage_eingesehen=True,
+                      quellen={"verkehrswert": Herkunft.GUTACHTEN})
+        felder.update(zusatz)
+        return Objekt(**felder)
+
+    def test_ohne_miete_unvollstaendig_statt_abgelehnt(self) -> None:
+        bewertung = regeln.bewerte(self._objekt(), self.k,
+                                   marktuntergrenze=2.0, marktuntergrenze_belegt=True)
+        self.assertIsNone(bewertung.renditeklasse)
+        self.assertEqual(bewertung.status, regeln.Status.UNVOLLSTAENDIG)
+        self.assertEqual([f.regel for f in bewertung.kaskade if f.lehnt_ab], [])
+
+    def test_und_sagt_was_fehlt(self) -> None:
+        """Eine Ablehnung ohne Begruendung ist das eigentliche Aergernis."""
+        bewertung = regeln.bewerte(self._objekt(), self.k,
+                                   marktuntergrenze=2.0, marktuntergrenze_belegt=True)
+        self.assertTrue(bewertung.fehlende_tatsachen)
+        self.assertTrue(any("Miete" in t for t in bewertung.fehlende_tatsachen))
+
+    def test_zu_niedrige_rendite_wird_weiter_abgelehnt(self) -> None:
+        """Eine gerechnete Rendite unter der Untergrenze ist ein echtes Nein."""
+        objekt = self._objekt(
+            ist_miete_jahr=300.0, hausgeld_monat=10.0,
+            quellen={"verkehrswert": Herkunft.GUTACHTEN,
+                     "ist_miete": Herkunft.GUTACHTEN, "hausgeld": Herkunft.GUTACHTEN})
+        bewertung = regeln.bewerte(objekt, self.k,
+                                   marktuntergrenze=2.0, marktuntergrenze_belegt=True)
+        self.assertEqual(bewertung.renditeklasse, "ablehnen")
+        self.assertEqual(bewertung.status, regeln.Status.ABGELEHNT)
 
 
 if __name__ == "__main__":

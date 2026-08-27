@@ -117,6 +117,13 @@ pauschale_stau   = 0.27    # bei belegtem Instandhaltungsstau
 anteil_nicht_umlagefaehig = 0.35
 verwaltung_fest           = 300.0
 ruecklage_anteil          = 0.02
+# Grenzen fuer die GERECHNETE Quote. Ausserhalb ist sie keine Quote mehr:
+# bei Hausgeld 400 EUR gegen Jahresmiete 2.000 EUR ergibt die Formel 1,01 -
+# damit wird (1 - b) negativ, die Rendite negativ und die Bodenmiete
+# unberechenbar. Der Wert wird dann weiter ANGEZEIGT (er ist eine belegte
+# Tatsache ueber das Objekt), aber die Pauschale bleibt Rechengrundlage,
+# und es gibt eine Warnung. Geraten wird dabei nichts.
+gerechnet_grenzen = [0.05, 0.75]
 
 # ---------------------------------------------------------------------------
 # [rendite] - Zielrendite und Einordnung

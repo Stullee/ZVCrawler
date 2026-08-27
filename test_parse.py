@@ -99,6 +99,40 @@ class TestTrefferliste(unittest.TestCase):
     def test_leere_seite_ergibt_leere_liste(self) -> None:
         self.assertEqual(parse.parse_liste("", "sachsen"), [])
 
+    def test_betrag_ohne_tausenderpunkt(self) -> None:
+        """Belegt: "0003 K 0025-2024 8500 EUR" wurde zu Aktenzeichen
+        "0003 K 0025-2024 8" und Verkehrswert 500,00 EUR - eine falsche Zahl
+        UND ein falscher Primaerschluessel. 500 liegt in den Grenzen."""
+        for text, az, preis in (
+            ("0003 K 0025-2024 8500 €", "0003 K 0025-2024", 8500.0),
+            ("0003 K 0025-2024 17000 €", "0003 K 0025-2024", 17000.0),
+            ("12 K 5/24 950000 €", "12 K 5/24", 950000.0),
+            ("0003 K 0025-20248500 €", "0003 K 0025-2024", 8500.0),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(parse.zerlege_preis(text), (az, preis))
+
+    def test_falle_2_bleibt_unberuehrt(self) -> None:
+        """Die von Hand nachgerechneten Faelle duerfen nicht kippen."""
+        for text, az, preis in (
+            ("0003 K 0025-202417.000 €", "0003 K 0025-2024", 17000.0),
+            ("0010 K 0019-20221.300.000 €", "0010 K 0019-2022", 1300000.0),
+            ("24 K 291/2444.000 €", "24 K 291/24", 44000.0),
+            ("0003 K 0025-2024", "0003 K 0025-2024", None),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(parse.zerlege_preis(text), (az, preis))
+
+    def test_betragsmuster_lesen_beide_schreibweisen(self) -> None:
+        for muster, text, soll in (
+            (parse.BOG_MUSTER, "Instandsetzungskosten: 22000 EUR", 22000.0),
+            (parse.BOG_MUSTER, "Instandsetzungskosten: 22.000,00 EUR", 22000.0),
+            (parse.JAHRESMIETE_MUSTER, "Jahreskaltmiete 5400 EUR", 5400.0),
+            (parse.HAUSGELD_MUSTER, "Hausgeld 145,50 EUR", 145.5),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(parse.erster_treffer(muster, text)[0], soll)
+
     def test_die_verkehrswertgrenzen_kommen_von_aussen(self) -> None:
         """Grundsatz 3: der massgebliche Wert steht in config.toml. Der
         Parser befolgt, was ihm uebergeben wird."""
