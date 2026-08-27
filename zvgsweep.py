@@ -80,6 +80,8 @@ class Ergebnis:
     detailseiten: int = 0
     pdf_gelesen: int = 0
     felder_aus_gutachten: int = 0
+    #: Felder aus dem woertlichen Zitat der Detailseite - ohne PDF-Abruf.
+    felder_aus_zitat: int = 0
     #: Felder, die der Leser gefunden, aber wieder verworfen hat - meist,
     #: weil das Zitat im Text nicht auffindbar war. Das ist ein ganz anderer
     #: Befund als "nichts gefunden" und gehoert in den Bericht.
@@ -411,6 +413,7 @@ class Sweep:
                         "detailseiten": ergebnis.detailseiten,
                         "pdf_gelesen": ergebnis.pdf_gelesen,
                         "felder": ergebnis.felder_aus_gutachten,
+                        "felder_aus_zitat": ergebnis.felder_aus_zitat,
                         "felder_verworfen": ergebnis.felder_verworfen,
                         "arten": ergebnis.dokumentarten,
                     },
@@ -540,10 +543,11 @@ class Sweep:
         ergebnis.detailseiten = angereichert.detailseiten
         ergebnis.pdf_gelesen = angereichert.pdf_gelesen
         ergebnis.felder_aus_gutachten = angereichert.felder_uebernommen
+        ergebnis.felder_aus_zitat = angereichert.felder_aus_zitat
         ergebnis.felder_verworfen = angereichert.felder_verworfen
         ergebnis.dokumentarten = dict(angereichert.arten)
 
-        if not angereichert.felder_uebernommen:
+        if not (angereichert.felder_uebernommen or angereichert.felder_aus_zitat):
             return
 
         # Neu bewerten, was durch das Gutachten dazugelernt hat.

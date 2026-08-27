@@ -264,10 +264,19 @@ MEA_MUSTER: tuple[re.Pattern[str], ...] = (
 #: Baujahr. Die zweite Lesart ("um 1900 errichtete") verlangt AUSDRUECKLICH
 #: errichtet/erbaut - sonst liest sie in Hameln "Ausstattungszustand von 1962"
 #: als Baujahr.
+#: Ein Bauwort ist PFLICHT. Ohne es las das Muster in Hameln
+#: "Ausstattungszustand von 1962" als Baujahr - eine Jahreszahl allein
+#: sagt nichts darueber, wann gebaut wurde.
+_JAHR = r"(?:1[6-9]|20)\d{2}"
 BAUJAHR_MUSTER = re.compile(
-    r"(?:Baujahr[^\n\d]{0,25}(?P<jahr>(?:1[6-9]|20)\d{2})"
-    r"|(?:um|ca\.|etwa|im\s+Jahr)\s+(?P<jahr2>(?:1[6-9]|20)\d{2})"
-    r"[^\n]{0,25}(?:errichtet|erbaut))",
+    # "Baujahr: 1912"  /  "Bj. 1908"
+    r"(?:(?:Baujahr|Bj\.)[^\n\d]{0,25}(?P<jahr>" + _JAHR + r")"
+    # "wurde 1912 errichtet"  /  "um 1900 erbaut"  /  "im Jahr 1962 errichtet"
+    r"|(?:um|ca\.|etwa|im\s+Jahre?)?\s*(?P<jahr2>" + _JAHR + r")"
+    r"[^\n]{0,25}(?:errichtet|erbaut)"
+    # "errichtet im Jahre 1912"  /  "erbaut um 1900"
+    r"|(?:errichtet|erbaut)\s+(?:im\s+Jahre?\s+|um\s+|ca\.\s*|etwa\s+)?"
+    r"(?P<jahr3>" + _JAHR + r"))",
     re.IGNORECASE,
 )
 
@@ -277,8 +286,10 @@ def baujahr(text: str) -> tuple[int | None, str | None]:
     treffer = BAUJAHR_MUSTER.search(text)
     if not treffer:
         return None, None
-    jahr = treffer.group("jahr") or treffer.group("jahr2")
+    jahr = (treffer.group("jahr") or treffer.group("jahr2")
+            or treffer.group("jahr3"))
     return (int(jahr) if jahr else None), " ".join(treffer.group(0).split())
+
 SANIERUNGSJAHR_MUSTER = re.compile(
     r"(?:Sanierung|saniert|Modernisierung|modernisiert)[^\n\d]{0,25}(?P<jahr>(?:1[89]|20)\d{2})",
     re.IGNORECASE,
@@ -478,13 +489,44 @@ def _durchlaufe(knoten: Any) -> Iterator[dict[str, Any]]:
             yield from _durchlaufe(wert)
 
 
-def _hole(eintrag: dict[str, Any], feld: str) -> Any:
-    """Holt ein Feld ueber seine bekannten Aliasnamen, ohne Ruecksicht auf Schreibweise."""
+#: Platzhalter der Serialisierung, die KEIN Wert sind. Next.js schreibt
+#: fehlende Felder als "$undefined" in den Flight-Strom.
+#: Belegter Anlass: 48 saechsische Objekte standen ohne Verkehrswert da,
+#: weil verkehrswert_zahl = "$undefined" als vorhandener Wert galt - und
+#: das danebenstehende Textfeld verkehrswert ("35.600 EUR") deshalb nie
+#: geprueft wurde.
+LEERE_MARKEN: frozenset[str] = frozenset({
+    "$undefined", "undefined", "$null", "null", "none", "nan", "-", "--",
+    "\u2014", "n/a", "k.a.", "keine angabe",
+})
+
+
+def _ist_leer(wert: Any) -> bool:
+    """Ist das ein Nichtwert? Auch die Platzhalter der Quelle zaehlen dazu."""
+    if wert is None or wert in ("", [], {}):
+        return True
+    if isinstance(wert, str):
+        return wert.strip().lower() in LEERE_MARKEN
+    return False
+
+
+def _alle(eintrag: dict[str, Any], feld: str) -> Iterator[tuple[str, Any]]:
+    """Alle belegten Aliaswerte eines Feldes, in der Reihenfolge der Liste.
+
+    Der Aufrufer kann so weiterprobieren, wenn der erste Wert zwar dasteht,
+    aber nicht deutbar ist.
+    """
     klein = {str(k).lower(): v for k, v in eintrag.items()}
     for alias in FELD_ALIASE.get(feld, ()):
         wert = klein.get(alias.lower())
-        if wert not in (None, "", [], {}):
-            return wert
+        if not _ist_leer(wert):
+            yield alias, wert
+
+
+def _hole(eintrag: dict[str, Any], feld: str) -> Any:
+    """Holt ein Feld ueber seine bekannten Aliasnamen, ohne Ruecksicht auf Schreibweise."""
+    for _alias, wert in _alle(eintrag, feld):
+        return wert
     return None
 
 
@@ -525,16 +567,24 @@ def _aus_eintrag(knoten: dict[str, Any], land: str,
                  grenzen: tuple[float, float] | None = None) -> dict[str, Any]:
     """Formt einen JSON-Knoten in das Objektschema um."""
     az_roh = _hole(knoten, "aktenzeichen")
-    vw = _hole(knoten, "verkehrswert")
     az, preis_aus_az = zerlege_preis(str(az_roh)) if az_roh is not None else ("", None)
 
-    verkehrswert = zu_zahl(str(vw)) if vw is not None else None
-    if verkehrswert is None:
-        verkehrswert = preis_aus_az
+    # Alle Aliase durchprobieren und den ersten Wert nehmen, der sich als
+    # Zahl deuten laesst UND in den Grenzen liegt. Beim ersten dastehenden
+    # Wert stehenzubleiben verlor den Verkehrswert immer dann, wenn die
+    # Quelle in verkehrswert_zahl einen Platzhalter fuehrte ("$undefined",
+    # "1", "300") und den echten Betrag daneben im Textfeld verkehrswert.
     # Ein Verkehrswert von 0 ist keine Angabe, sondern eine Luecke.
     unten, oben = grenzen or VERKEHRSWERT_GRENZEN
-    if verkehrswert is not None and not (unten <= verkehrswert <= oben):
-        verkehrswert = None
+    verkehrswert = None
+    for _alias, roh in _alle(knoten, "verkehrswert"):
+        wert = zu_zahl(str(roh))
+        if wert is not None and unten <= wert <= oben:
+            verkehrswert = wert
+            break
+    if verkehrswert is None and preis_aus_az is not None \
+            and unten <= preis_aus_az <= oben:
+        verkehrswert = preis_aus_az
 
     titel = _hole(knoten, "titel")
     volltext = " ".join(
@@ -635,11 +685,22 @@ def _ungenutzt(knoten: dict[str, Any], eintrag: dict[str, Any]) -> dict[str, str
 #:   "In den Liegen unten in den Birken, 06536 Südharz, Questenberg"
 #: Ohne diese Zerlegung bleiben Ort und Postleitzahl leer - und damit B.6
 #: bei jedem Objekt offen.
+# Die Strasse ist OPTIONAL. Belegte Anschriften ohne sie:
+#   "04889 Belgern-Schildau"  "04880 Trossin"
+# Ohne diesen Zweig blieb der ganze Text als Strasse stehen und der Ort
+# fehlte - damit auch die Einwohnerzahl und B.6.
+#
+# Hinter dem Ort darf mehr als ein Ortsteil folgen:
+#   "., 02999 Lohsa, Driewitz, Litschen"
 MUSTER_ANSCHRIFT = re.compile(
-    r"(?P<strasse>.*?),\s*(?P<plz>\d{5})\s+(?P<ort>[^,]+?)"
-    r"(?:\s*,\s*(?:OT|Ortsteil)?\s*(?P<ortsteil>[^,]+))?\s*$",
+    r"(?:(?P<strasse>.*?),\s*)?(?P<plz>\d{5})\s+(?P<ort>[^,]+?)"
+    r"(?:\s*,\s*(?:OT|Ortsteil)?\s*(?P<ortsteil>.+))?\s*$",
     re.IGNORECASE,
 )
+
+#: Eine "Strasse", die nur aus Satzzeichen besteht, ist keine Angabe.
+#: Die Quelle setzt dort einen Punkt, wo sie nichts hat.
+_NUR_ZEICHEN = re.compile(r"^[\s.,;:\-–—_/]*$")
 
 
 def zerlege_anschrift(text: str | None) -> dict[str, str | None]:
@@ -658,8 +719,9 @@ def zerlege_anschrift(text: str | None) -> dict[str, str | None]:
     if not treffer:
         return {**leer, "strasse": sauber or None}
 
+    strasse = (treffer.group("strasse") or "").strip(" ,")
     return {
-        "strasse": (treffer.group("strasse") or "").strip(" ,") or None,
+        "strasse": None if _NUR_ZEICHEN.match(strasse) else strasse,
         "plz": treffer.group("plz"),
         "ort": (treffer.group("ort") or "").strip() or None,
         "ortsteil": (treffer.group("ortsteil") or "").strip() or None

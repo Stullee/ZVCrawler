@@ -342,6 +342,27 @@ def lies(
     return ergebnis
 
 
+def lies_text(text: str, k: Konfig, *, herkunft: str = "zitat") -> Gutachten:
+    """Laesst die Suchmuster ueber einen Textabschnitt laufen.
+
+    Fuer den Abschnitt "Quellen Beschreibung" der Detailseite: laut
+    Kanalwissen ein WOERTLICHES Gutachtenzitat und damit auswertbar - im
+    Gegensatz zum KI-Analyse-Block daneben, der teilweise Attrappe ist
+    (Falle 1). Bisher wurde dieser Text nur angezeigt und auf
+    Abgeschlossenheit geprueft; die Zahlen darin blieben liegen.
+
+    Kein Modellaufruf: fuer ein paar Zeilen Text lohnt er nicht, und die
+    Zitatpruefung gegen denselben Text waere zirkulaer.
+    """
+    ergebnis = Gutachten(pfad=herkunft, text=text or "", seiten=0,
+                         hat_textebene=bool((text or "").strip()),
+                         art="zitat")
+    if ergebnis.hat_textebene:
+        _mit_mustern(ergebnis, k)
+        ergebnis.zustandstexte = _zustandstexte(ergebnis.text)
+    return ergebnis
+
+
 def _grenzen(k: Konfig, schluessel: str | None) -> tuple[float, float] | None:
     if not schluessel:
         return None

@@ -80,6 +80,8 @@ class Ergebnis:
     pdf_geholt: int = 0
     pdf_gelesen: int = 0
     felder_uebernommen: int = 0
+    #: Felder aus dem woertlichen Zitat der Detailseite - ohne jeden PDF-Abruf.
+    felder_aus_zitat: int = 0
     felder_verworfen: int = 0
     #: Dokumentart -> Anzahl. Sagt, WAS da gelesen wurde.
     arten: dict[str, int] = field(default_factory=dict)
@@ -168,8 +170,50 @@ class Anreicherung:
 
             if len(felder) > 2:
                 self.ablage.objekt_sichern(felder, quellen)
+            if zitat:
+                self._zitat_auswerten(int(zeile["id"]), zeile, zitat, ergebnis)
             self._vermerken(int(zeile["id"]), "detail_geholt_am")
             ergebnis.detailseiten += 1
+
+    def _zitat_auswerten(self, objekt_id: int, zeile: Any, zitat: str,
+                         ergebnis: Ergebnis) -> None:
+        """Laesst die Suchmuster ueber das woertliche Gutachtenzitat laufen.
+
+        Der Abschnitt "Quellen Beschreibung" ist laut Kanalwissen ein
+        woertliches Zitat aus dem Gutachten - im Gegensatz zum KI-Block
+        daneben (Falle 1). Er stand bisher nur da. Darin stecken regelmaessig
+        Wohnflaeche, Jahresmiete, Hausgeld und Baujahr, also genau das, was
+        die Trefferliste nicht fuehrt und wofuer sonst die Akteneinsicht
+        noetig waere.
+
+        Herkunft ist EXPOSE, nicht GUTACHTEN: es ist ein Zitat auf einer
+        Portalseite, kein Gutachten in der Hand. Ein spaeter gelesenes
+        Gutachten schlaegt diese Werte deshalb (Grundsatz 4).
+        """
+        try:
+            ausgewertet = gutachten_modul.lies_text(zitat, self.k)
+        except Exception as fehler:              # noqa: BLE001
+            log.warning("Zitat von %s nicht auswertbar: %s",
+                        zeile["aktenzeichen"], fehler)
+            return
+
+        ergebnis.felder_verworfen += len(ausgewertet.verworfen)
+        felder: dict[str, Any] = {}
+        quellen: dict[str, str] = {}
+        for quelle_feld, spalte in FELDABBILDUNG.items():
+            eintrag = ausgewertet.felder.get(quelle_feld)
+            if eintrag is None or not eintrag.traegt:
+                continue
+            felder[spalte] = eintrag.wert
+            quellen[spalte] = Herkunft.EXPOSE.value
+            self._feld_vermerken(objekt_id, eintrag)
+            ergebnis.felder_aus_zitat += 1
+
+        if not felder:
+            return
+        felder["aktenzeichen"] = zeile["aktenzeichen"]
+        felder["land"] = zeile["land"]
+        self.ablage.objekt_sichern(felder, quellen)
 
     def _zitat(self, ausgelesen: dict[str, Any]) -> str | None:
         """Das woertliche Gutachtenzitat - der einzige Text, der zaehlt.
@@ -337,19 +381,57 @@ class Anreicherung:
             verbindung.execute(
                 f"UPDATE objekt SET {spalte} = ? WHERE id = ?", (jetzt(), objekt_id))
 
+    def nachtraeglich_einordnen(self, ergebnis: Ergebnis, hoechstens: int = 40) -> int:
+        """Ordnet schon abgelegte Dateien ein, die noch keine Art tragen.
+
+        Kostet kein Netz - die Dateien liegen bereits da. Ohne diesen Schritt
+        behielten sie die Bezeichnung aus einer frueheren Fassung, in der
+        jede geholte Datei pauschal "gutachten" hiess.
+        """
+        zeilen = self.ablage.alle(
+            "SELECT id, pfad, objekt_id FROM dokument"
+            " WHERE art = 'ungeprueft' OR art IS NULL OR art = ''"
+            f" ORDER BY id LIMIT {int(hoechstens)}"
+        )
+        eingeordnet = 0
+        for zeile in zeilen:
+            pfad = Path(str(zeile["pfad"]))
+            if not pfad.exists():
+                # Die Datei ist weg - die Zeile darf nicht ewig wiederkommen.
+                self.ablage.dokument_sichern(pfad=str(pfad), art="fehlt")
+                continue
+            try:
+                text, seiten = gutachten_modul.pdf_text(pfad, self.k)
+            except Exception as fehler:          # noqa: BLE001
+                log.warning("%s nicht lesbar: %s", pfad.name, fehler)
+                continue
+            art = gutachten_modul.dokumentart(text)
+            self.ablage.dokument_sichern(
+                pfad=str(pfad), art=art, objekt_id=zeile["objekt_id"],
+                textebene=len(text.strip()) >= 200, seiten=seiten,
+            )
+            ergebnis.arten[art] = ergebnis.arten.get(art, 0) + 1
+            eingeordnet += 1
+        if eingeordnet:
+            log.info("%d schon abgelegte Datei(en) nachtraeglich eingeordnet",
+                     eingeordnet)
+        return eingeordnet
+
     # -- Ganzer Durchgang ----------------------------------------------------
 
     def lauf(self) -> Ergebnis:
         ergebnis = Ergebnis()
         self.detailseiten(ergebnis)
         self.gutachten(ergebnis)
-        if ergebnis.detailseiten or ergebnis.pdf_geholt:
+        self.nachtraeglich_einordnen(ergebnis)
+        if ergebnis.detailseiten or ergebnis.pdf_geholt or ergebnis.felder_aus_zitat:
             arten = ", ".join(f"{anzahl}x {art}" for art, anzahl
                               in sorted(ergebnis.arten.items())) or "keine"
             log.info(
                 "Anreicherung: %d Detailseiten, %d PDF geholt, %d gelesen (%s), "
-                "%d Felder uebernommen, %d verworfen",
+                "%d Felder aus Dateien, %d aus Zitaten, %d verworfen",
                 ergebnis.detailseiten, ergebnis.pdf_geholt, ergebnis.pdf_gelesen,
-                arten, ergebnis.felder_uebernommen, ergebnis.felder_verworfen,
+                arten, ergebnis.felder_uebernommen, ergebnis.felder_aus_zitat,
+                ergebnis.felder_verworfen,
             )
         return ergebnis

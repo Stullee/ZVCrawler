@@ -374,6 +374,15 @@ class Ablage:
                 f"CREATE UNIQUE INDEX IF NOT EXISTS {index} ON {tabelle}({spalten})"
             )
 
+        # Fruehere Faessungen nannten JEDE geholte Datei "gutachten", ohne
+        # je hineingesehen zu haben. Das ist eine Behauptung, keine Angabe -
+        # sie wird auf 'ungeprueft' zurueckgesetzt und beim naechsten Lauf
+        # anhand des Textes richtig eingeordnet.
+        zeiger = self.verbindung.execute(
+            "UPDATE dokument SET art = 'ungeprueft' WHERE art = 'gutachten'")
+        if zeiger.rowcount > 0:
+            bilanz["dokument: pauschale Art zurueckgesetzt"] = int(zeiger.rowcount)
+
         bilanz.update(self._unhaltbare_werte())
         if bilanz:
             for was, wie_viele in bilanz.items():

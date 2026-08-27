@@ -287,6 +287,43 @@ class TestFristenverfall(unittest.TestCase):
         self.assertEqual(
             self.ablage.wert("SELECT count(*) FROM aufgabe WHERE status = 'offen'"), 0)
 
+    def test_ferner_termin_erzeugt_noch_keinen_anruf(self) -> None:
+        """Ohne diese Grenze entstand fuer jedes Objekt mit Termin sofort
+        ein Anruf - 791 Aufgaben, ab dem Folgetag alle ueberfaellig."""
+        liste = aufgaben.erzeuge(
+            self.k, objekt={"aktenzeichen": "3 K 25/24", "ort": "Plauen"},
+            status="unvollstaendig",
+            termin=(self.heute + timedelta(days=90)).isoformat(), heute=self.heute)
+        self.assertEqual(liste, [])
+
+    def test_naher_termin_erzeugt_den_anruf(self) -> None:
+        liste = aufgaben.erzeuge(
+            self.k, objekt={"aktenzeichen": "3 K 25/24", "ort": "Plauen"},
+            status="unvollstaendig",
+            termin=(self.heute + timedelta(days=40)).isoformat(), heute=self.heute)
+        titel = [a["titel"] for a in liste]
+        self.assertIn("Amtsgericht anrufen: 3 K 25/24", titel)
+        # Die Frist haengt am Termin, nicht am Tag des Anlegens - sonst
+        # waere die Aufgabe am naechsten Tag schon ueberfaellig.
+        anruf = next(a for a in liste if a["titel"].startswith("Amtsgericht"))
+        self.assertGreaterEqual(anruf["faellig"], self.heute.isoformat())
+
+    def test_abgelehntes_objekt_laesst_die_aufgabe_verfallen(self) -> None:
+        """Kippt der Status, ist der Anlass weg. 926 offene Aufgaben fuer
+        189 Objekte, die ueberhaupt noch im Rennen sind, sind keine Liste."""
+        objekt_id = self._objekt_mit_termin(self.heute + timedelta(days=5))
+        aufgaben.aktualisiere(self.k, self.ablage, heute=self.heute)
+        self.assertGreater(
+            self.ablage.wert("SELECT count(*) FROM aufgabe WHERE status = 'offen'"), 0)
+
+        with self.ablage.schreiben() as verbindung:
+            verbindung.execute(
+                "UPDATE bewertung SET status = 'abgelehnt' WHERE objekt_id = ?",
+                (objekt_id,))
+        aufgaben.aktualisiere(self.k, self.ablage, heute=self.heute)
+        self.assertEqual(
+            self.ablage.wert("SELECT count(*) FROM aufgabe WHERE status = 'offen'"), 0)
+
     def test_der_naechste_termin_bestimmt_die_frist(self) -> None:
         """Fuehrt ein Objekt zwei Termine, haengen die Fristen am kommenden."""
         objekt_id = self._objekt_mit_termin(self.heute + timedelta(days=10))
@@ -414,6 +451,106 @@ class TestUnmoeglichesGebot(unittest.TestCase):
         self.assertIn("offen", web.stempel(None, True, verkehrswert=None))
         self.assertIn("Kein Gebot möglich",
                       web.gebotsleiste(2_307_270.0, None, 4_614_540.0))
+
+
+class TestQuellwerte(unittest.TestCase):
+    """Was die Trefferliste liefert und was davon ankommt."""
+
+    def test_platzhalter_gilt_nicht_als_wert(self) -> None:
+        """Next.js schreibt fehlende Felder als "$undefined". Galt das als
+        vorhandener Wert, wurde das danebenstehende Textfeld nie geprueft -
+        48 saechsische Objekte standen deshalb ohne Verkehrswert da."""
+        import parse
+        knoten = {"aktenzeichen": "1 K 1-25", "verkehrswert_zahl": "$undefined",
+                  "verkehrswert": "35.600 €", "adresse": "Weg 1, 06847 Dessau"}
+        self.assertEqual(parse._aus_eintrag(knoten, "sachsen")["verkehrswert"], 35600.0)
+
+    def test_unbrauchbare_zahl_laesst_den_text_zum_zug_kommen(self) -> None:
+        import parse
+        knoten = {"aktenzeichen": "1 K 2-25", "verkehrswert_zahl": 1,
+                  "verkehrswert": "128.000 €", "adresse": "Weg 1, 06847 Dessau"}
+        self.assertEqual(parse._aus_eintrag(knoten, "sachsen")["verkehrswert"], 128000.0)
+
+    def test_ohne_zweiten_wert_bleibt_es_leer(self) -> None:
+        """Geraten wird nicht - und der Rohwert wird gemeldet."""
+        import parse
+        knoten = {"aktenzeichen": "1 K 3-25", "verkehrswert_zahl": "$undefined",
+                  "adresse": "04880 Trossin"}
+        eintrag = parse._aus_eintrag(knoten, "sachsen")
+        self.assertIsNone(eintrag["verkehrswert"])
+        self.assertIn("$undefined", eintrag["roh_ungenutzt"]["verkehrswert"])
+
+    def test_anschrift_ohne_strasse(self) -> None:
+        """Belegte Anschriften der Quelle ohne Strasse. Ohne diesen Zweig
+        blieb der ganze Text als Strasse stehen und der Ort fehlte - damit
+        auch die Einwohnerzahl und B.6."""
+        import parse
+        for text, ort, plz in (("04889 Belgern-Schildau", "Belgern-Schildau", "04889"),
+                               ("04880 Trossin", "Trossin", "04880"),
+                               ("., 02999 Lohsa, Driewitz, Litschen", "Lohsa", "02999")):
+            with self.subTest(text=text):
+                zerlegt = parse.zerlege_anschrift(text)
+                self.assertEqual(zerlegt["ort"], ort)
+                self.assertEqual(zerlegt["plz"], plz)
+                self.assertIsNone(zerlegt["strasse"])
+
+    def test_anschrift_mit_strasse_bleibt_unveraendert(self) -> None:
+        import parse
+        zerlegt = parse.zerlege_anschrift("Meiereistr. 9, 06847 Dessau-Roßlau")
+        self.assertEqual(zerlegt["strasse"], "Meiereistr. 9")
+        self.assertEqual(zerlegt["ort"], "Dessau-Roßlau")
+
+
+class TestZitatauswertung(unittest.TestCase):
+    """Der Abschnitt 'Quellen Beschreibung' der Detailseite ist laut
+    Kanalwissen ein woertliches Gutachtenzitat. Er stand bisher nur da."""
+
+    def setUp(self) -> None:
+        self.k = konfig.lade("config.toml")
+
+    def test_zahlen_aus_dem_zitat(self) -> None:
+        import gutachten
+        zitat = ("Es handelt sich um eine Eigentumswohnung im Erdgeschoss. Die "
+                 "Wohnfläche beträgt ca. 58,40 m². Das Gebäude wurde 1912 errichtet. "
+                 "Die Wohnung ist vermietet; die Jahreskaltmiete beträgt 2.544,00 EUR. "
+                 "Das Hausgeld beläuft sich auf 145,00 EUR monatlich.")
+        gelesen = gutachten.lies_text(zitat, self.k)
+        self.assertEqual(gelesen.wert("flaeche"), 58.40)
+        self.assertEqual(gelesen.wert("ist_miete_jahr"), 2544.0)
+        self.assertEqual(gelesen.wert("hausgeld_monat"), 145.0)
+        self.assertEqual(gelesen.wert("baujahr"), 1912)
+        # Jeder Wert traegt seine Fundstelle, sonst waere er nicht durchgekommen.
+        for name in ("flaeche", "ist_miete_jahr", "hausgeld_monat"):
+            self.assertIn(gelesen.zitat(name), zitat)
+
+    def test_leeres_zitat_liefert_nichts(self) -> None:
+        import gutachten
+        self.assertEqual(gutachten.lies_text("", self.k).felder, {})
+
+    def test_baujahr_braucht_ein_bauwort(self) -> None:
+        """Eine Jahreszahl allein sagt nichts darueber, wann gebaut wurde.
+        In Hameln stand "Ausstattungszustand von 1962" - das echte Baujahr
+        war zufaellig auch 1962, aber der Weg dorthin waere falsch gewesen."""
+        import parse
+        for text, erwartet in (
+            ("Das Gebäude wurde 1912 errichtet.", 1912),
+            ("errichtet im Jahre 1912", 1912),
+            ("Bj. 1908", 1908),
+            ("erbaut um 1900", 1900),
+            ("Ausstattungszustand von 1962", None),
+            ("Das Haus stammt aus dem Jahr 1900.", None),
+            ("Die Fenster wurden 1998 erneuert.", None),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(parse.baujahr(text)[0], erwartet)
+
+    def test_die_grenzen_gelten_auch_hier(self) -> None:
+        """Der Rohertragsvervielfaeltiger ist keine Miete - der Fehler um
+        das Dreissigfache darf auch aus dem Zitat nicht kommen."""
+        import gutachten
+        zitat = "Rohertragsvervielfältiger (Verkehrswert / Jahreskaltmiete) 4,54 €"
+        gelesen = gutachten.lies_text(zitat, self.k)
+        self.assertIsNone(gelesen.wert("ist_miete_jahr"))
 
 
 class TestDokumentart(unittest.TestCase):

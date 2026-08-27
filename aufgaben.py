@@ -94,8 +94,12 @@ def erzeuge(
     if tage_bis < 0:
         return liste
 
-    # 1. Neuer Kandidat mit Termin -> sofort anrufen
-    if True:
+    # 1. Termin rueckt naeher -> beim Amtsgericht anrufen
+    #    Die Frist haengt am Termin, nicht am Tag des Anlegens. Sonst waere
+    #    jede Aufgabe schon am Tag nach ihrer Entstehung ueberfaellig.
+    anruf_ab = int(k("aufgaben.anruf_ab_tagen", 45))
+    if tage_bis <= anruf_ab:
+        frist = max(heute, termintag - timedelta(days=anruf_ab))
         liste.append({
             "titel": f"Amtsgericht anrufen: {az}",
             "beschreibung": (
@@ -104,8 +108,8 @@ def erzeuge(
                 f"Ist das Fotografieren bei der Einsicht erlaubt? "
                 f"Objekt {az} in {ort}, Termin {termintag.isoformat()}."
             ),
-            "faellig": heute.isoformat(),
-            "quelle": "Termin vorhanden",
+            "faellig": frist.isoformat(),
+            "quelle": f"Termin in {tage_bis} Tagen",
         })
 
     # 2. Termin unter 30 Tagen und Gutachten ungelesen -> Akteneinsicht
@@ -254,24 +258,42 @@ def aktualisiere(k: Konfig, ablage: object, heute: date | None = None) -> int:
             heute=heute,
         )
         neu += sichern(ablage, int(zeile["id"]), liste)
-    verfallen_lassen(ablage, heute=heute)
+    verfallen_lassen(ablage, heute=heute,
+                     erlaubte_status=[str(s) for s in k("aufgaben.nur_fuer_status")])
     return neu
 
 
-def verfallen_lassen(ablage: object, heute: date | None = None) -> int:
+def verfallen_lassen(ablage: object, heute: date | None = None,
+                     erlaubte_status: list[str] | None = None) -> int:
     """Schliesst offene Aufgaben, deren Anlass weg ist.
 
-    Anlass weg heisst: der Termin ist vorbei, oder der Termin wurde
-    aufgehoben. Solche Aufgaben werden NICHT geloescht, sondern auf
+    Anlass weg heisst: der Termin ist vorbei, der Termin wurde aufgehoben,
+    oder das Objekt steht nicht mehr in einem Status, fuer den ueberhaupt
+    Aufgaben entstehen. Solche Aufgaben werden NICHT geloescht, sondern auf
     'verfallen' gesetzt - was einmal dastand, bleibt nachlesbar, und
     kommt der Anlass zurueck, lebt die Aufgabe wieder auf.
 
-    Ohne das waechst die Liste mit jedem Terminkalender weiter: 988 offene
-    Aufgaben, davon 103 mit einer Frist, die niemand mehr einhalten kann.
+    Ohne das waechst die Liste mit jedem Terminkalender weiter: 926 offene
+    Aufgaben fuer 189 Objekte, die ueberhaupt noch im Rennen sind.
     """
     from db import jetzt
 
     heute = heute or date.today()
+    # Objekte, deren Status keine Aufgaben mehr rechtfertigt. Ohne
+    # erlaubte_status bleibt dieser Zweig aus - die Funktion erfindet
+    # keine Statusliste, sie steht in config.toml (Grundsatz 3).
+    ausser_status = ""
+    werte: list[Any] = [jetzt(), heute.isoformat()]
+    if erlaubte_status:
+        platz = ",".join("?" * len(erlaubte_status))
+        ausser_status = (
+            "     UNION"
+            "     SELECT o.id FROM objekt o"
+            "      WHERE (SELECT b.status FROM bewertung b WHERE b.objekt_id = o.id"
+            f"              ORDER BY b.id DESC LIMIT 1) NOT IN ({platz})"
+        )
+        werte += list(erlaubte_status)
+
     with ablage.schreiben() as verbindung:
         zeiger = verbindung.execute(
             "UPDATE aufgabe SET status = 'verfallen', erledigt_am = ?"
@@ -284,8 +306,9 @@ def verfallen_lassen(ablage: object, heute: date | None = None) -> int:
             "                     AND t.datum IS NOT NULL)"
             "        AND NOT EXISTS (SELECT 1 FROM termin t WHERE t.objekt_id = o.id"
             "                         AND t.datum >= ?)"
+            + ausser_status +
             "   )",
-            (jetzt(), heute.isoformat()),
+            werte,
         )
     return int(zeiger.rowcount or 0)
 

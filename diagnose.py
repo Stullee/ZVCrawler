@@ -598,6 +598,38 @@ ARTNAMEN: dict[str, str] = {
 }
 
 
+def _stumme_gutachten(ablage: Any, anzahl: int = 5) -> list[str]:
+    """Verkehrswertgutachten, aus denen keine einzige Zahl kam.
+
+    Aus den zwei vorliegenden Vollgutachten holt der Leser 5 und 10 Felder,
+    darunter beide Male die Instandsetzungskosten. Kommt aus einem als
+    Gutachten erkannten PDF gar nichts, greift entweder ein Muster nicht
+    oder es ist nur das Deckblatt. Seitenzahl und Textmenge sagen, welches
+    von beidem - und ohne diese Zeile faellt der Fall gar nicht auf.
+    """
+    zeilen = ablage.alle(
+        "SELECT d.pfad, d.seiten, d.textebene, o.aktenzeichen"
+        "  FROM dokument d LEFT JOIN objekt o ON o.id = d.objekt_id"
+        " WHERE d.art = 'verkehrswertgutachten'"
+        "   AND NOT EXISTS (SELECT 1 FROM gutachten_feld g"
+        "                    WHERE g.dokument_id = d.id)"
+        f" ORDER BY d.id DESC LIMIT {int(anzahl)}"
+    )
+    if not zeilen:
+        return []
+    teile = ["", f"**{len(zeilen)} als Verkehrswertgutachten erkannte Datei(en) "
+                 "lieferten keine einzige Zahl:**", ""]
+    for z in zeilen:
+        name = str(z["pfad"] or "").rsplit("/", 1)[-1]
+        textebene = "ohne Textebene" if z["textebene"] == 0 else "mit Textebene"
+        teile.append(f"- `{z['aktenzeichen'] or '?'}` · {name} — "
+                     f"{z['seiten'] or '?'} Seiten, {textebene}")
+    teile += ["", "Aus den beiden vorliegenden Vollgutachten holt der Leser 5 und 10 "
+                  "Felder. Kommt aus einer solchen Datei gar nichts, lohnt ein Blick "
+                  "hinein: liegt sie unter `/share/zvg/gutachten/`."]
+    return teile
+
+
 def _verworfene_felder(ablage: Any) -> list[str]:
     """Felder, die der Leser gefunden und wieder verworfen hat.
 
@@ -623,6 +655,23 @@ def _verworfene_felder(ablage: Any) -> list[str]:
                 "auffindbar oder der Wert lag außerhalb der Plausibilitätsgrenzen "
                 "aus `[gutachten.grenzen]`. Ein falscher Wert ist schlimmer als "
                 "gar keiner (Grundsatz 2)."]
+
+
+def _felder_je_herkunft(ablage: Any) -> list[str]:
+    """Woher die gelesenen Felder kommen: aus einer Datei oder aus dem Zitat.
+
+    Das Zitat der Detailseite kostet keinen PDF-Abruf. Traegt es viel, ist
+    das der billigste Weg zu Flaeche, Miete und Hausgeld; traegt es nichts,
+    fuehrt nur die Akteneinsicht weiter.
+    """
+    aus_datei = ablage.wert(
+        "SELECT count(*) FROM gutachten_feld WHERE dokument_id IS NOT NULL") or 0
+    aus_zitat = ablage.wert(
+        "SELECT count(*) FROM gutachten_feld WHERE dokument_id IS NULL") or 0
+    if not (aus_datei or aus_zitat):
+        return []
+    return [f"  - davon aus einer Datei: {aus_datei}, aus dem Zitat der "
+            f"Detailseite: {aus_zitat}"]
 
 
 def _dokumentarten(ablage: Any) -> list[str]:
@@ -707,9 +756,11 @@ def _anreicherung(ablage: Any) -> str:
         f"- Detailseite geholt: **{detail}** von {gesamt}",
         f"- mit Dateiverweis: **{mit_pdf}**",
         f"- Datei ausgewertet bei: **{gutachten}** Objekt(en), {dateien} Datei(en) abgelegt",
-        f"- Felder aus Dokumenten: **{felder}**",
+        f"- Felder aus Dokumenten und Zitaten: **{felder}**",
     ]
+    teile += _felder_je_herkunft(ablage)
     teile += _dokumentarten(ablage)
+    teile += _stumme_gutachten(ablage)
     teile += _verworfene_felder(ablage)
 
     if felder:

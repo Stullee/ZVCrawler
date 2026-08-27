@@ -331,6 +331,12 @@ mietspiegel_hoechstalter_tage = 1095   # 3 Jahre
 # 'unvollstaendig' IST dabei: eine Luecke ist kein Nein, und gerade dort
 # ist die Akteneinsicht der Weg, sie zu schliessen.
 nur_fuer_status               = ["treffer", "beobachten", "unvollstaendig"]
+# Der Anruf beim Amtsgericht entsteht erst, wenn der Termin naeher rueckt -
+# er muss VOR der Akteneinsicht liegen, aber nicht drei Monate vorher.
+# Ohne diese Grenze entstand fuer jedes Objekt mit Termin sofort ein Anruf:
+# 791 Aufgaben, ab dem Folgetag alle ueberfaellig. Eine Liste, in der alles
+# ueberfaellig ist, sagt nichts mehr.
+anruf_ab_tagen                = 45
 akteneinsicht_ab_tagen        = 30   # Termin naeher als 30 Tage
 akteneinsicht_frist_vor_termin = 14
 weg_protokolle_nach_tagen     = 2    # nach erledigter Akteneinsicht
