@@ -239,11 +239,59 @@ class TestHandeintrag(_Grundlage):
         self.assertNotIn("hausgeld", json.loads(zeile["quelle_je_feld"]))
 
     def test_gesperrte_felder_lassen_sich_nicht_von_hand_setzen(self) -> None:
-        """Der Verkehrswert kommt aus dem Kanal, nicht aus der Tastatur."""
-        for feld in ("verkehrswert", "flaeche", "einwohner"):
+        """Die Einwohnerzahl kommt aus dem amtlichen Register und hat ihren
+        eigenen Pflegeweg ueber gemeinden.csv. Sie von Hand zu setzen wuerde
+        eine Registerangabe durch eine Erinnerung ersetzen."""
+        for feld in ("einwohner", "ort", "land", "url", "zustandstext"):
             with self.subTest(feld=feld):
                 with self.assertRaises(ValueError):
                     self.ablage.objekt_merkmal(self.objekt_id, feld, 1)
+
+    def test_verkehrswert_laesst_sich_berichtigen(self) -> None:
+        """Bewusste Umkehr einer frueheren Entscheidung.
+
+        Bisher galt: der Verkehrswert kommt aus dem Kanal, nicht aus der
+        Tastatur. Das hielt nicht stand. Belegt: ein Portaltext nannte
+        "Verkehrswert: 12.500 EUR fuer den Miteigentumsanteil; festgesetzter
+        Verkehrswert 125.000 EUR fuer das Gesamtobjekt" - das Suchmuster nahm
+        den ersten Treffer, und weil ein belegter Wert nie durch einen
+        schwaecher belegten ersetzt wird (Grundsatz 4), war die Zahl danach
+        durch nichts mehr zu berichtigen. Auch nicht durch das Gutachten.
+
+        Der Nutzer, der die Akte in der Hand hatte, liest den festgesetzten
+        Verkehrswert schwarz auf weiss. Er muss ihn eintragen koennen.
+        """
+        objekt_id, _ = self.ablage.objekt_sichern(
+            {"aktenzeichen": "9 K 9/26", "land": "sachsen", "verkehrswert": 12500.0},
+            {"verkehrswert": "amtlich"})
+        self.assertEqual(self.ablage.wert(
+            "SELECT verkehrswert FROM objekt WHERE id = ?", objekt_id), 12500.0)
+
+        # Weder das Gutachten noch ein weiterer Lauf kommen dagegen an -
+        # das ist Grundsatz 4 und richtig so.
+        self.ablage.objekt_sichern(
+            {"aktenzeichen": "9 K 9/26", "land": "sachsen", "verkehrswert": 99999.0},
+            {"verkehrswert": "trefferliste"})
+        self.assertEqual(self.ablage.wert(
+            "SELECT verkehrswert FROM objekt WHERE id = ?", objekt_id), 12500.0)
+
+        # Der Mensch mit der Akte schon.
+        self.ablage.objekt_merkmal(objekt_id, "verkehrswert", 125000.0)
+        self.assertEqual(self.ablage.wert(
+            "SELECT verkehrswert FROM objekt WHERE id = ?", objekt_id), 125000.0)
+
+    def test_handeintrag_wird_nicht_mehr_ueberschrieben(self) -> None:
+        """Der Mensch mit der Akte schlaegt das Suchmuster. Vorher stand
+        GUTACHTEN ueber HAND: ein Hausgeld von 310 EUR aus der Akteneinsicht
+        wurde vom naechsten PDF-Lauf mit 95 EUR ueberschrieben."""
+        objekt_id, _ = self.ablage.objekt_sichern(
+            {"aktenzeichen": "8 K 8/26", "land": "sachsen"}, {})
+        self.ablage.objekt_merkmal(objekt_id, "hausgeld", 310.0)
+        self.ablage.objekt_sichern(
+            {"aktenzeichen": "8 K 8/26", "land": "sachsen", "hausgeld": 95.0},
+            {"hausgeld": "gutachten"})
+        self.assertEqual(self.ablage.wert(
+            "SELECT hausgeld FROM objekt WHERE id = ?", objekt_id), 310.0)
 
     def test_hausgeld_veraendert_die_rechnung(self) -> None:
         """Vier von vier Gutachteneinsichten haben ein Objekt verschlechtert."""

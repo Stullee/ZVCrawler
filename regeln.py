@@ -54,16 +54,33 @@ class Herkunft(str, Enum):
 
     @property
     def rang(self) -> int:
-        """Je hoeher, desto belastbarer. Fuer 'belegt schlaegt geschaetzt'."""
+        """Je hoeher, desto belastbarer. Fuer 'belegt schlaegt geschaetzt'.
+
+        Die Reihenfolge folgt der Frage, WER die bessere Information hatte.
+        Ganz oben steht der Mensch, der die Akte in der Hand gehabt hat -
+        er hat mehr gesehen als jedes Suchmuster, und in dieser Anwendung
+        entsteht ein Handeintrag ausschliesslich nach der Akteneinsicht.
+
+        Vorher stand GUTACHTEN ueber HAND. Gemessen: der Nutzer trug nach
+        der Akteneinsicht ein Hausgeld von 310 EUR ein, der naechste
+        PDF-Lauf ueberschrieb es mit 95 EUR. Betroffen waren die fuenf
+        Felder, die aus beiden Kanaelen kommen - abgeschlossen,
+        energieklasse, hausgeld, instandhaltungsstau, ist_miete. Das
+        widersprach dem Kern des Projekts: kein Gebot ohne Akteneinsicht.
+
+        AMTLICH liegt unter GUTACHTEN, obwohl es die Bekanntmachung des
+        Gerichts ist: die Zahlen werden dort mit denselben Suchmustern aus
+        Freitext gezogen. Ein Fehlgriff darf nicht unkorrigierbar sein.
+        """
         return {
             Herkunft.GESCHAETZT: 0,
             Herkunft.VORLAGE: 1,
             Herkunft.TREFFERLISTE: 2,
             Herkunft.EXPOSE: 3,
-            Herkunft.TELEFON: 4,
-            Herkunft.HAND: 5,
-            Herkunft.GUTACHTEN: 6,
-            Herkunft.AMTLICH: 7,
+            Herkunft.AMTLICH: 4,
+            Herkunft.GUTACHTEN: 5,
+            Herkunft.TELEFON: 6,
+            Herkunft.HAND: 7,
         }[self]
 
 

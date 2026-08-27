@@ -470,7 +470,22 @@ class Ansichten:
 Diese Felder stehen in keinem Kanal – sie kommen aus dem Verkehrswertgutachten
 oder vom Verwalter. Was hier eingetragen wird, gilt als <strong>Handeintrag</strong>
 und schlägt jede Schätzung. Ein leeres Feld löscht den Wert; <em>unbekannt</em>
-setzt ihn auf offen zurück.</p></details>"""
+setzt ihn auf offen zurück.</p></details>
+
+<details><summary>Einen falsch gelesenen Wert berichtigen</summary>
+<form class="reihe" method="post" action="{ziel}" style="margin-top:12px">
+  {feld_html("verkehrswert", "Verkehrswert €", wert=text("verkehrswert"), breite="130px")}
+  {feld_html("flaeche", "Wohnfläche m²", wert=text("flaeche"), breite="120px")}
+  {feld_html("baujahr", "Baujahr", wert=text("baujahr"), breite="100px")}
+  {feld_html("aufgehoben", "Termin aufgehoben", auswahl=("unbekannt", "ja", "nein"),
+             wert=wahl("aufgehoben"))}
+  <button class="knopf" type="submit">Berichtigen und neu rechnen</button>
+</form>
+<p style="font-size:13px;color:var(--tinte-leise);margin:10px 0 0">
+Diese vier Werte liest die Anwendung mit Suchmustern aus fremdem Text. Greift
+ein Muster daneben, war der Wert bisher <strong>nicht mehr korrigierbar</strong> –
+ein belegter Wert wird nie durch einen schwächer belegten ersetzt. Ein
+Handeintrag steht über allem und ist der Weg zurück.</p></details>"""
 
     def _felder_tabelle(self, z: Any, quellen: dict[str, str]) -> str:
         """Alle Felder mit Quellenangabe. Jede Zahl trägt ihre Herkunft."""
@@ -1543,6 +1558,14 @@ class Griff(BaseHTTPRequestHandler):
         "instandhaltungsstau": "wahrheit",
         "gutachten_gelesen": "wahrheit",
         "akteneinsicht_am": "text",
+        # Berichtigungen. Ein per Suchmuster verfehlter Wert war sonst
+        # unerreichbar - Grundsatz 4 laesst einen belegten Wert nicht mehr
+        # durch einen schwaecher belegten ersetzen, und alle vier kommen
+        # ausschliesslich aus Suchmustern.
+        "verkehrswert": "zahl",
+        "flaeche": "zahl",
+        "baujahr": "zahl",
+        "aufgehoben": "wahrheit",
     }
 
     def _merkmal_setzen(self, objekt_id: int, formular: dict[str, str]) -> None:

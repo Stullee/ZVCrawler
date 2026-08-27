@@ -474,7 +474,11 @@ class Ablage:
         return bilanz
 
     #: Herkuenfte, gegen die keine Plausibilitaetsgrenze angewandt wird.
-    VON_HAND = ("handeintrag", "telefonauskunft", "amtlich")
+    #: Nur wo ein MENSCH den Wert geprueft hat. 'amtlich' steht hier
+    #: bewusst nicht mehr: die Zahlen der amtlichen Bekanntmachung werden
+    #: mit denselben Suchmustern aus Freitext gezogen wie alle anderen,
+    #: und ein Fehlgriff des Musters ist kein geprueftes Wissen.
+    VON_HAND = ("handeintrag", "telefonauskunft")
 
     @staticmethod
     def _von_hand(quelle_je_feld: Any, spalte: str) -> bool:
@@ -942,10 +946,17 @@ class Ablage:
         Nur fuer die Felder, die aus der Akteneinsicht stammen - dafuer gibt
         es keinen Kanal ausser dem Nutzer.
         """
+        # Die vier hinteren sind dazugekommen, weil ein per Suchmuster
+        # verfehlter Wert sonst unerreichbar war. Belegt: ein Portaltext
+        # nannte "Verkehrswert: 12.500 EUR fuer den Miteigentumsanteil;
+        # festgesetzter Verkehrswert 125.000 EUR fuer das Gesamtobjekt" -
+        # das Muster nahm den ersten Treffer, und der Wert liess sich
+        # danach durch nichts mehr berichtigen.
         erlaubt = {
             "hausgeld", "ist_miete", "abt_ii", "energieklasse", "abgeschlossen",
             "weg_protokolle_eingesehen", "ruecklage_eingesehen",
             "gutachten_gelesen", "akteneinsicht_am", "instandhaltungsstau",
+            "verkehrswert", "flaeche", "baujahr", "aufgehoben",
         }
         if feld not in erlaubt:
             raise ValueError(f"Feld {feld!r} darf nicht von Hand gesetzt werden.")
