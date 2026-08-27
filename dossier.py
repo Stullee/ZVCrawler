@@ -28,7 +28,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from db import Ablage
+from db import Ablage, json_feld
 from konfig import Konfig
 
 log = logging.getLogger("zvg.dossier")
@@ -100,10 +100,10 @@ def erzeuge(k: Konfig, ablage: Ablage, objekt_id: int, modell: Any = None) -> st
     if z is None:
         return "# Nicht gefunden\n\nKein Objekt mit dieser Nummer.\n"
 
-    quellen: dict[str, str] = json.loads(z["quelle_je_feld"] or "{}")
-    kaskade: list[dict[str, Any]] = json.loads(z["kaskade"] or "[]")
-    warnungen: list[str] = json.loads(z["warnungen"] or "[]")
-    fehlend: list[str] = json.loads(z["fehlend"] or "[]")
+    quellen: dict[str, str] = json_feld(z["quelle_je_feld"], {})
+    kaskade: list[dict[str, Any]] = json_feld(z["kaskade"], [])
+    warnungen: list[str] = json_feld(z["warnungen"], [])
+    fehlend: list[str] = json_feld(z["fehlend"], [])
     traegt_nicht = bool(z["traegt_nicht"])
 
     termin = ablage.eine(
@@ -317,16 +317,20 @@ def erzeuge(k: Konfig, ablage: Ablage, objekt_id: int, modell: Any = None) -> st
         t("")
 
     # ---- 6  K.-o.-Prüfung --------------------------------------------------
-    t("## 6 · K.-o.-Prüfung B.1 bis B.10")
+    t("## 6 · K.-o.-Prüfung")
     t("")
     t("| | Regel | Ergebnis | Begründung |")
     t("|---|---|---|---|")
     for befund in kaskade:
+        if not isinstance(befund, dict):
+            continue
+        ergebnis = str(befund.get("ergebnis") or "?")
         zeichen = {"erfuellt": "✓", "verletzt": "✗", "offen": "?", "warnung": "!",
-                   "n/a": "–"}.get(befund["ergebnis"], "?")
-        zusatz = " _(Warnflagge)_" if befund["modus"] == "warnung" else ""
-        begruendung = befund["begruendung"].replace("|", "\\|")
-        t(f"| {zeichen} | {befund['regel']} | {befund['ergebnis']}{zusatz} | {begruendung} |")
+                   "n/a": "–"}.get(ergebnis, "?")
+        zusatz = " _(Warnflagge)_" if befund.get("modus") == "warnung" else ""
+        begruendung = str(befund.get("begruendung") or "").replace("|", "\\|")
+        t(f"| {zeichen} | {befund.get('regel', '?')} | {ergebnis}{zusatz} "
+          f"| {begruendung} |")
     t("")
     t("Ein Fragezeichen ist **kein Nein**. Eine fehlende Angabe führt nie zur")
     t("Ablehnung, sondern in die Handprüfung.")
@@ -662,7 +666,8 @@ def _felder_fuer_das_modell(z: Any, quellen: dict[str, str],
     felder["quelle_je_feld"] = quellen
     felder["offene_tatsachen"] = fehlend
     felder["regelbefunde"] = [
-        f"{b['regel']}: {b['ergebnis']} - {b['begruendung']}" for b in kaskade
+        f"{b.get('regel', '?')}: {b.get('ergebnis', '?')} - {b.get('begruendung', '')}"
+        for b in kaskade if isinstance(b, dict)
     ]
     return felder
 
@@ -937,7 +942,10 @@ def kontext(k: Konfig, ablage: Ablage, objekt_id: int | None = None) -> str:
     t("### Regelkaskade")
     t("")
     for befund in kaskade:
-        t(f"- `{befund['regel']}` **{befund['ergebnis']}** — {befund['begruendung']}")
+        if not isinstance(befund, dict):
+            continue
+        t(f"- `{befund.get('regel', '?')}` **{befund.get('ergebnis', '?')}** — "
+          f"{befund.get('begruendung', '')}")
     t("")
     t("### Offene Punkte")
     t("")

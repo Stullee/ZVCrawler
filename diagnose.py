@@ -55,13 +55,20 @@ VERDECKEN = (
 )
 
 
+#: Sieht aus wie ein Auszeichnungselement. Der Bericht ist Markdown, und
+#: viele Betrachter lassen rohes HTML durch - eine Lauf-Meldung mit
+#: <img src=x onerror=...> aus einem Portaltext wuerde dort ausgefuehrt.
+MARKUP = re.compile(r"<\s*(/?[a-zA-Z!][^>\n]{0,200})>")
+
+
 def verdecke(text: str) -> str:
-    """Ersetzt alles, was wie ein Zugangsschluessel aussieht."""
+    """Ersetzt alles, was wie ein Zugangsschluessel aussieht, und
+    entschaerft Auszeichnung, die aus einem Portaltext stammen koennte."""
     if not text:
         return ""
     for muster in VERDECKEN:
         text = muster.sub("«verdeckt»", text)
-    return text
+    return MARKUP.sub(r"&lt;\1&gt;", text)
 
 
 # ---------------------------------------------------------------------------
@@ -1262,7 +1269,15 @@ def erzeuge(k: Any, ablage: Any, *, voll: bool = False,
     t("Vermerk, ob sie gesetzt sind. Anderes, das wie ein Schlüssel aussieht, ist")
     t("verdeckt. Erzeugt mit `python3 diagnose.py`"
       + (" --voll" if voll else "") + ".")
-    return "\n".join(teile)
+
+    # Der Filter sitzt HIER, am Ausgang, und nicht bei den einzelnen
+    # Abschnitten. Vorher musste jeder Aufrufer daran denken, und zwei
+    # dachten nicht daran: der Regelstandsvergleich gab beide Fassungen
+    # eines Schluessels aus config.toml im Klartext aus, die
+    # Selbstpruefungstabelle ebenso. Der Bericht verspricht im selben Atemzug
+    # das Gegenteil - eine Zusage, die nur haelt, wenn sie an einer Stelle
+    # eingeloest wird.
+    return verdecke("\n".join(teile))
 
 
 def main(argumente: list[str] | None = None) -> int:

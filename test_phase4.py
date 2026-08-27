@@ -514,3 +514,136 @@ class TestWebFormulare(_Grundlage):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestKaputteAdressen(unittest.TestCase):
+    """Acht Adressen antworteten mit HTTP 500 und einem Traceback samt
+    Quellcode und Dateipfaden - ein blankes int() ohne Pruefung."""
+
+    def setUp(self) -> None:
+        self.ordner = tempfile.TemporaryDirectory()
+        self.addCleanup(self.ordner.cleanup)
+        konfig.vorlagen_anlegen(Path(self.ordner.name))
+        self.k = konfig.lade(Path(self.ordner.name) / "config.toml")
+        self.ablage = db.Ablage(Path(self.ordner.name) / "z.sqlite3")
+        self.addCleanup(self.ablage.schliessen)
+        regelstand_id, _ = self.ablage.regelstand_sichern(self.k.regelstand())
+        objekt_id, _ = self.ablage.objekt_sichern(
+            {"aktenzeichen": "1 K 1/26", "land": "sachsen", "ort": "Plauen",
+             "verkehrswert": 35600.0}, {"verkehrswert": "trefferliste"})
+        self.ablage.bewertung_sichern(objekt_id, regeln.bewerte(regeln.Objekt(
+            aktenzeichen="1 K 1/26", land="sachsen", ort="Plauen",
+            verkehrswert=35600.0, einwohner=60000), self.k), regelstand_id)
+        self.objekt_id = objekt_id
+
+    def _hole(self, weg: str) -> tuple[int, str]:
+        import urllib.error
+        import urllib.request
+        server = web.starte(self.k, self.ablage, port=0)
+        port = server.server_address[1]
+        faden = threading.Thread(target=server.serve_forever, daemon=True)
+        faden.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}{weg}", timeout=20) as a:
+                return a.status, a.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as fehler:
+            return fehler.code, fehler.read().decode("utf-8", "replace")
+        finally:
+            server.shutdown()
+
+    def test_unbrauchbare_objektnummer_gibt_404(self) -> None:
+        for weg in ("/objekt/abc", "/objekt/1.5", "/objekt/99999999999999999999999",
+                    "/objekt/-1", "/objekt/0", "/dossier/abc", "/kontext/abc",
+                    "/objekt/1%2F2"):
+            with self.subTest(weg=weg):
+                code, _ = self._hole(weg)
+                self.assertEqual(code, 404)
+
+    def test_post_adresse_per_get_gibt_404(self) -> None:
+        for weg in (f"/objekt/{self.objekt_id}/merkmal", f"/dossier/{self.objekt_id}/ablegen"):
+            with self.subTest(weg=weg):
+                self.assertEqual(self._hole(weg)[0], 404)
+
+    def test_echte_adressen_gehen_weiter(self) -> None:
+        for weg in (f"/objekt/{self.objekt_id}", f"/dossier/{self.objekt_id}",
+                    f"/kontext/{self.objekt_id}", "/objekt/99"):
+            with self.subTest(weg=weg):
+                self.assertEqual(self._hole(weg)[0], 200)
+
+    def test_kein_traceback_in_der_antwort(self) -> None:
+        """Der Traceback gehoert ins Protokoll, nicht in die Antwort - er
+        enthaelt Quellcode und Dateipfade. Hinter dem Ingress ist das ein
+        geringes Risiko, bei einem blossen docker run nicht."""
+        echt = web.Ansichten.objekt
+
+        def kaputt(self, *a, **kw):          # noqa: ANN001, ARG001
+            raise RuntimeError("absichtlich")
+
+        web.Ansichten.objekt = kaputt
+        try:
+            code, inhalt = self._hole(f"/objekt/{self.objekt_id}")
+        finally:
+            web.Ansichten.objekt = echt
+
+        self.assertEqual(code, 500)
+        self.assertNotIn("Traceback", inhalt)
+        self.assertNotIn("web.py", inhalt)
+        self.assertNotIn("/home/", inhalt)
+        self.assertNotIn("absichtlich", inhalt)
+        self.assertIn("Protokoll", inhalt)
+
+
+class TestBeschaedigteFelder(unittest.TestCase):
+    """Die Kaskade ist ein schemafreier JSON-Block. Aendert eine spaetere
+    Fassung ihren Aufbau, stirbt sonst jede Seite ueber alten Zeilen."""
+
+    def setUp(self) -> None:
+        self.ordner = tempfile.TemporaryDirectory()
+        self.addCleanup(self.ordner.cleanup)
+        konfig.vorlagen_anlegen(Path(self.ordner.name))
+        self.k = konfig.lade(Path(self.ordner.name) / "config.toml")
+        self.ablage = db.Ablage(Path(self.ordner.name) / "z.sqlite3")
+        self.addCleanup(self.ablage.schliessen)
+        self.regelstand_id, _ = self.ablage.regelstand_sichern(self.k.regelstand())
+
+    def _objekt(self, nummer: int) -> int:
+        objekt_id, _ = self.ablage.objekt_sichern(
+            {"aktenzeichen": f"{nummer} K {nummer}/26", "land": "sachsen",
+             "ort": "Plauen", "verkehrswert": 35600.0},
+            {"verkehrswert": "trefferliste"})
+        self.ablage.bewertung_sichern(objekt_id, regeln.bewerte(regeln.Objekt(
+            aktenzeichen=f"{nummer} K {nummer}/26", land="sachsen", ort="Plauen",
+            verkehrswert=35600.0, einwohner=60000), self.k), self.regelstand_id)
+        return objekt_id
+
+    def test_json_feld_faengt_jeden_schaden(self) -> None:
+        self.assertEqual(db.json_feld('{kaputt', {}), {})
+        self.assertEqual(db.json_feld("null", []), [])
+        self.assertEqual(db.json_feld(None, []), [])
+        self.assertEqual(db.json_feld("", {}), {})
+        # Ein Wert vom falschen Typ ist auch ein Schaden.
+        self.assertEqual(db.json_feld('"text"', []), [])
+        self.assertEqual(db.json_feld('[1, 2]', []), [1, 2])
+
+    def test_dossier_ueber_einer_unvollstaendigen_kaskade(self) -> None:
+        import dossier as dossier_modul
+
+        objekt_id = self._objekt(3)
+        with self.ablage.schreiben() as verbindung:
+            verbindung.execute(
+                """UPDATE bewertung SET kaskade = '[{"regel":"B1"}]' WHERE objekt_id = ?""",
+                (objekt_id,))
+        text = dossier_modul.erzeuge(self.k, self.ablage, objekt_id)
+        self.assertIn("B1", text)
+        self.assertIn("K.-o.-Prüfung", text)
+
+    def test_unlesbare_herkunftskarte(self) -> None:
+        import dossier as dossier_modul
+
+        objekt_id = self._objekt(2)
+        with self.ablage.schreiben() as verbindung:
+            verbindung.execute("UPDATE objekt SET quelle_je_feld = '{kaputt' WHERE id = ?",
+                               (objekt_id,))
+        text = dossier_modul.erzeuge(self.k, self.ablage, objekt_id)
+        self.assertIn("Terminsdossier", text)
+        self.assertIn("Höchstgebot", text)

@@ -284,6 +284,28 @@ def spaltengrenzen(k: Any) -> dict[str, tuple[float, float]]:
     return grenzen
 
 
+def json_feld(roh: Any, ersatz: Any) -> Any:
+    """Liest ein JSON-Feld aus der Datenbank. Unlesbar -> Ersatzwert.
+
+    Die Kaskade ist ein schemafreier JSON-Block. Aendert eine spaetere
+    Fassung ihren Aufbau, stirbt sonst jedes Dossier ueber alten Zeilen -
+    gemessen als HTTP 500 bei beschaedigtem oder veraltetem Inhalt. Eine
+    unlesbare Zeile ist ein Grund fuer eine Luecke, nicht fuer einen
+    Abbruch (Grundsatz 1).
+    """
+    if roh in (None, "", b""):
+        return ersatz
+    try:
+        gelesen = json.loads(roh)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        log.warning("Unlesbares JSON-Feld in der Datenbank: %r", str(roh)[:80])
+        return ersatz
+    # "null" ist gueltiges JSON, aber kein brauchbarer Wert.
+    if gelesen is None or type(gelesen) is not type(ersatz):
+        return ersatz
+    return gelesen
+
+
 def jetzt() -> str:
     return datetime.now().isoformat(timespec="seconds")
 

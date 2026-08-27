@@ -23,7 +23,7 @@ from urllib.parse import parse_qs, urlparse
 
 import aufgaben
 import stil
-from db import Ablage
+from db import Ablage, json_feld
 from git_ablage import GitAblage
 from konfig import Konfig, KonfigFehler
 
@@ -362,10 +362,10 @@ class Ansichten:
         if z is None:
             return seite.rahmen("Nicht gefunden", '<div class="karte">Kein Objekt mit dieser Nummer.</div>')
 
-        quellen = json.loads(z["quelle_je_feld"] or "{}")
-        kaskade = json.loads(z["kaskade"] or "[]")
-        warnungen = json.loads(z["warnungen"] or "[]")
-        fehlend = json.loads(z["fehlend"] or "[]")
+        quellen = json_feld(z["quelle_je_feld"], {})
+        kaskade = json_feld(z["kaskade"], [])
+        warnungen = json_feld(z["warnungen"], [])
+        fehlend = json_feld(z["fehlend"], [])
 
         kopf = f"""<div class="karte">
   <div class="raster zwei">
@@ -542,14 +542,17 @@ setzt ihn auf offen zurück.</p></details>"""
             return ""
         klassen = {"erfuellt": "erfuellt", "verletzt": "verletzt", "offen": "offen",
                    "warnung": "warnung", "n/a": "na"}
+        # .get statt [] - die Kaskade ist ein schemafreier JSON-Block in der
+        # Datenbank. Aendert eine spaetere Fassung ihren Aufbau, stirbt sonst
+        # jede Seite ueber alten Zeilen (gemessen als HTTP 500).
         eintraege = "".join(
-            f'<li class="{klassen.get(f["ergebnis"], "na")}">'
-            f'<span class="zeichen">{e(f["zeichen"])}</span>'
-            f'<span class="regel">{e(f["regel"])}</span>'
-            f'<span><div>{e(f["begruendung"])}</div>'
-            f'<div class="titel">{e(f["titel"])}'
-            f'{" · als Warnflagge geführt" if f["modus"] == "warnung" else ""}</div></span></li>'
-            for f in kaskade
+            f'<li class="{klassen.get(f.get("ergebnis", ""), "na")}">'
+            f'<span class="zeichen">{e(f.get("zeichen") or "[?]")}</span>'
+            f'<span class="regel">{e(f.get("regel") or "?")}</span>'
+            f'<span><div>{e(f.get("begruendung") or "")}</div>'
+            f'<div class="titel">{e(f.get("titel") or "")}'
+            f'{" · als Warnflagge geführt" if f.get("modus") == "warnung" else ""}</div></span></li>'
+            for f in kaskade if isinstance(f, dict)
         )
         return f'<h2>K.-o.-Prüfung, Regel für Regel</h2><div class="karte">' \
                f'<ul class="kaskade">{eintraege}</ul></div>'
@@ -573,7 +576,7 @@ setzt ihn auf offen zurück.</p></details>"""
 
     def _handpruefung_zeile(self, seite: Seite, z: Any) -> str:
         ziel = e(seite.url("objekt/" + str(z["id"])))
-        fehlt = "; ".join(e(x) for x in json.loads(z["fehlend"] or "[]")[:4])
+        fehlt = "; ".join(e(x) for x in json_feld(z["fehlend"], [])[:4])
         return (
             f'<tr><td><a href="{ziel}">{e(z["aktenzeichen"])}</a></td>'
             f'<td>{e(z["ort"] or "-")}</td><td class="zahl">{euro(z["verkehrswert"])}</td>'
@@ -1086,7 +1089,7 @@ def neu_bewerten(k: Konfig, ablage: Ablage, objekt_id: int) -> None:
     z = ablage.eine("SELECT * FROM objekt WHERE id = ?", objekt_id)
     if z is None:
         return
-    quellen_roh = json.loads(z["quelle_je_feld"] or "{}")
+    quellen_roh = json_feld(z["quelle_je_feld"], {})
     quellen = {}
     for feld, name in quellen_roh.items():
         try:
@@ -1123,6 +1126,25 @@ def neu_bewerten(k: Konfig, ablage: Ablage, objekt_id: int) -> None:
 def _wahrheit(wert: Any) -> bool | None:
     """SQLite kennt kein bool. 1/0 zu True/False, NULL bleibt None."""
     return None if wert is None else bool(wert)
+
+
+def _objektnummer(pfad: str) -> int | None:
+    """Die Objektnummer aus einem Pfad, oder None.
+
+    Vorher stand dort ein blankes int(). Acht Adressen antworteten deshalb
+    mit HTTP 500 und einem Traceback samt Quellcode und Dateipfaden -
+    /objekt/abc, /dossier/abc, /kontext/abc, /objekt/1.5, /objekt/1%2F2 und
+    die POST-Adressen per GET aufgerufen.
+    """
+    teile = pfad.split("/")
+    if len(teile) < 2 or len(teile) > 2:
+        # /objekt/1/merkmal ist eine POST-Adresse - per GET gibt es sie nicht.
+        return None
+    try:
+        nummer = int(teile[1])
+    except (TypeError, ValueError):
+        return None
+    return nummer if 0 < nummer < 2**31 else None
 
 
 def markdown_karte(k: Konfig, ablage: Ablage) -> str:
@@ -1228,14 +1250,31 @@ class Griff(BaseHTTPRequestHandler):
             self._sende(self._seite_fehlende_einstellung(fehler), code=500)
         except Exception:            # noqa: BLE001 - der Server darf nicht sterben
             log.exception("Fehler beim Ausliefern von %s", self.path)
-            spur = traceback.format_exc()
+            # Der Traceback gehoert ins Protokoll, nicht in die Antwort. Er
+            # enthaelt Quellcode und Dateipfade; hinter dem Ingress ist das
+            # ein geringes Risiko, bei einem blossen docker run nicht. Der
+            # Diagnosebericht fuehrt den Protokollring und damit den Fehler.
+            traceback.format_exc()          # ins Protokoll ueber log.exception
             seite = Seite(self._praefix())
             self._sende(
-                seite.rahmen("Fehler", f'<div class="warnung-kasten">'
-                                       f"<strong>Beim Aufbau der Seite ist ein Fehler aufgetreten.</strong>"
-                                       f"<pre style=\"overflow-x:auto\">{e(spur)}</pre></div>"),
+                seite.rahmen("Fehler", '<div class="warnung-kasten">'
+                             "<strong>Beim Aufbau der Seite ist ein Fehler "
+                             "aufgetreten.</strong>"
+                             "<p style=\"margin:8px 0 0\">Was genau, steht im "
+                             "Protokoll und im Diagnosebericht unter "
+                             "<em>Warnungen und Fehler seit dem Start</em>.</p></div>"),
                 code=500,
             )
+
+    def _nicht_gefunden(self, pfad: str) -> None:
+        """Eine unbekannte oder unbrauchbare Adresse. Kein Programmfehler."""
+        seite = Seite(self._praefix())
+        self._sende(
+            seite.rahmen("Nicht gefunden",
+                         '<div class="karte"><p class="leer">Diese Adresse gibt es '
+                         "nicht.</p></div>"),
+            code=404,
+        )
 
     def _seite_fehlende_einstellung(self, fehler: Exception) -> bytes:
         """Sagt, welche Einstellung fehlt - und bietet den Nachtrag an.
@@ -1566,11 +1605,23 @@ class Griff(BaseHTTPRequestHandler):
         elif pfad == "laeufe":
             self._sende(ansichten.laeufe(seite("laeufe")))
         elif pfad.startswith("objekt/"):
-            self._sende(ansichten.objekt(seite(), int(pfad.split("/", 1)[1])))
+            nummer = _objektnummer(pfad)
+            if nummer is None:
+                self._nicht_gefunden(pfad)
+            else:
+                self._sende(ansichten.objekt(seite(), nummer))
         elif pfad.startswith("dossier/"):
-            self._dossier(int(pfad.split("/", 1)[1]))
+            nummer = _objektnummer(pfad)
+            if nummer is None:
+                self._nicht_gefunden(pfad)
+            else:
+                self._dossier(nummer)
         elif pfad.startswith("kontext/"):
-            self._kontext(int(pfad.split("/", 1)[1]))
+            nummer = _objektnummer(pfad)
+            if nummer is None:
+                self._nicht_gefunden(pfad)
+            else:
+                self._kontext(nummer)
         elif pfad in ("diagnose", "diagnose.md", "diagnose/voll"):
             import diagnose as diagnose_modul
             text = diagnose_modul.erzeuge(
@@ -1616,7 +1667,12 @@ def starte(k: Konfig, ablage: Ablage, port: int | None = None) -> ThreadingHTTPS
     """Startet den Webserver. Gibt ihn zurueck, ohne zu blockieren."""
     dienst = Dienst(k, ablage)
     griff = type("GriffMitDienst", (Griff,), {"dienst": dienst})
-    server = ThreadingHTTPServer(("0.0.0.0", port or int(k("web.port"))), griff)
+    # port=0 heisst "such dir einen freien" - das ist keine fehlende Angabe.
+    # Mit "port or ..." fiel die Null auf den festen Port zurueck, und Tests,
+    # die einen freien Port erbaten, bekamen 8099 und scheiterten aneinander.
+    if port is None:
+        port = int(k("web.port"))
+    server = ThreadingHTTPServer(("0.0.0.0", port), griff)
     threading.Thread(target=server.serve_forever, name="zvg-web", daemon=True).start()
     log.info("Oberflaeche laeuft auf Port %s", server.server_address[1])
     return server

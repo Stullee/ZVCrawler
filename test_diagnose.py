@@ -415,3 +415,65 @@ class TestVorlageErneuern(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestVerdeckungAmAusgang(unittest.TestCase):
+    """Der Bericht verspricht: "Anderes, das wie ein Schluessel aussieht,
+    ist verdeckt." Diese Zusage hielt nicht - der Regelstandsvergleich gab
+    beide Fassungen eines Schluessels aus config.toml im Klartext aus, die
+    Selbstpruefungstabelle ebenso. Der Filter sitzt jetzt am Ausgang, nicht
+    bei den einzelnen Abschnitten."""
+
+    def setUp(self) -> None:
+        self.ordner = tempfile.TemporaryDirectory()
+        self.addCleanup(self.ordner.cleanup)
+        konfig.vorlagen_anlegen(Path(self.ordner.name))
+        self.pfad = Path(self.ordner.name) / "config.toml"
+        self.k = konfig.lade(self.pfad)
+        self.ablage = db.Ablage(Path(self.ordner.name) / "z.sqlite3")
+        self.addCleanup(self.ablage.schliessen)
+
+    def test_schluessel_im_regelstandsvergleich(self) -> None:
+        """Genau der Weg, der leckte: ein Schluessel steht in config.toml
+        und wird geaendert, der Vergleich zeigt beide Fassungen."""
+        self.pfad.write_text(
+            self.pfad.read_text(encoding="utf-8")
+            + '\n[llm_geheim]\napi_key = "sk-ant-api03-KANARIE-AAAABBBBCCCC"\n',
+            encoding="utf-8")
+        self.ablage.regelstand_sichern(konfig.lade(self.pfad).regelstand())
+        self.pfad.write_text(
+            self.pfad.read_text(encoding="utf-8").replace("AAAABBBBCCCC", "EEEEFFFF1111"),
+            encoding="utf-8")
+        self.ablage.regelstand_sichern(konfig.lade(self.pfad).regelstand())
+
+        bericht = diagnose.erzeuge(self.k, self.ablage, voll=True)
+        self.assertNotIn("KANARIE", bericht)
+        self.assertNotIn("AAAABBBBCCCC", bericht)
+        self.assertNotIn("EEEEFFFF1111", bericht)
+        self.assertIn("«verdeckt»", bericht)
+
+    def test_auszeichnung_aus_einem_portaltext(self) -> None:
+        """Der Bericht ist Markdown, und viele Betrachter lassen rohes HTML
+        durch. Ein Portaltext darf dort nichts ausfuehren."""
+        lauf_id = self.ablage.lauf_beginnen()
+        self.ablage.lauf_beenden(
+            lauf_id, status="fehler",
+            meldung='<img src=x onerror=alert(1)> <script>alert(2)</script>')
+        bericht = diagnose.erzeuge(self.k, self.ablage)
+        self.assertNotIn("<img", bericht)
+        self.assertNotIn("<script", bericht)
+        self.assertIn("&lt;img", bericht)
+
+    def test_die_verdeckung_greift_auch_in_der_selbstpruefung(self) -> None:
+        bericht = diagnose.verdecke(
+            "| OK | Etwas | token=sk-ant-api03-GEHEIMESMATERIAL1234 |")
+        self.assertNotIn("GEHEIMESMATERIAL", bericht)
+
+    def test_harmlose_zahlen_bleiben_stehen(self) -> None:
+        """Der Filter darf den Bericht nicht unbrauchbar machen."""
+        bericht = diagnose.erzeuge(self.k, self.ablage, voll=True)
+        self.assertIn("Diagnosebericht", bericht)
+        self.assertIn("Selbstprüfung", bericht)
+        # Die Pruefsumme der Konfiguration ist kein Geheimnis und muss
+        # lesbar bleiben - ohne sie ist kein Bericht zuzuordnen.
+        self.assertIn(self.k.datei_hash[:16], bericht)
