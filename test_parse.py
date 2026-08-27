@@ -15,6 +15,7 @@ import json
 import unittest
 from pathlib import Path
 
+import konfig
 import parse
 
 FIXTUREN = Path(__file__).with_name("fixtures")
@@ -187,3 +188,127 @@ class TestTextwerkzeuge(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestVerneinungen(unittest.TestCase):
+    """Vier Felder standen stumm falsch, weil die JA-Muster ihre eigene
+    Verneinung mittrafen. Das erste kostet den Faktor 2,0 auf den
+    Sanierungspuffer, das zweite setzt den Faktor 1,25 faelschlich an."""
+
+    def _deutung(self, ja, nein, text):
+        treffer_ja, treffer_nein = bool(ja.search(text)), bool(nein.search(text))
+        if treffer_ja and treffer_nein:
+            return "widerspruch"
+        return treffer_ja if treffer_ja else (False if treffer_nein else None)
+
+    def test_innenbesichtigung(self) -> None:
+        for text, soll in (
+            ("Eine Innenbesichtigung erfolgte nicht.", False),
+            ("Eine Innenbesichtigung war nicht moeglich.", False),
+            ("Eine Innenbesichtigung erfolgte am 3. Maerz.", True),
+            ("Aussen- und Innenbesichtigung am 3. Maerz.", True),
+        ):
+            with self.subTest(text=text):
+                self.assertIs(self._deutung(parse.INNENBESICHTIGUNG_JA,
+                                            parse.INNENBESICHTIGUNG_NEIN, text), soll)
+
+    def test_denkmal(self) -> None:
+        for text, soll in (
+            ("Das Objekt ist nicht denkmalgeschuetzt.", False),
+            ("Es liegt kein Einzeldenkmal vor.", False),
+            ("Denkmalschutz: nein", False),
+            ("Das Objekt ist denkmalgeschuetzt.", True),
+            ("Denkmalschutz: ja", True),
+        ):
+            with self.subTest(text=text):
+                self.assertIs(self._deutung(parse.DENKMAL_JA, parse.DENKMAL_NEIN,
+                                            text), soll)
+
+    def test_vermietet(self) -> None:
+        for text, soll in (
+            ("Die Wohnung ist nicht vermietet.", False),
+            ("Die Wohnung ist vermietet.", True),
+        ):
+            with self.subTest(text=text):
+                self.assertIs(self._deutung(parse.VERMIETET_JA, parse.VERMIETET_NEIN,
+                                            text), soll)
+
+    def test_sanierungsjahr(self) -> None:
+        """"Sanierungen seit 1995: keine" steht woertlich in Altenburg."""
+        for text, soll in (
+            ("Sanierungen seit 1995: keine", None),
+            ("Sanierungsstau seit etwa 2010", None),
+            ("Eine Sanierung ist seit 1995 nicht erfolgt.", None),
+            ("Sanierung im Jahr 1998", 1998),
+            ("modernisiert 2020", 2020),
+        ):
+            with self.subTest(text=text):
+                treffer = parse.SANIERUNGSJAHR_MUSTER.search(text)
+                self.assertEqual(int(treffer.group("jahr")) if treffer else None, soll)
+
+
+class TestMietmuster(unittest.TestCase):
+    """Ein Kostenposten als Miete gelesen ist die teuerste Verwechslung im
+    System: die Zahl geht unmittelbar in Rendite und Gebotsstaffel."""
+
+    def setUp(self) -> None:
+        self.k = konfig.lade("config.toml")
+
+    def _lies(self, muster, schluessel, text):
+        werte = self.k(f"gutachten.grenzen.{schluessel}")
+        return parse.erster_treffer(
+            muster, text, ausschluss=parse.AUSSCHLUSS_MIETE,
+            grenzen=(float(werte[0]), float(werte[1])))[0]
+
+    def test_kostenposten_sind_keine_miete(self) -> None:
+        for text in ("Verwaltervorguetung 1.200,00 EUR p.a.",
+                     "Bewirtschaftungskosten 2.480,00 EUR p. a.",
+                     "Instandhaltungskosten je Jahr = 623,88 EUR p.a."):
+            with self.subTest(text=text):
+                self.assertIsNone(
+                    self._lies(parse.JAHRESMIETE_MUSTER, "jahresmiete", text))
+
+    def test_warmmiete_ist_keine_kaltmiete(self) -> None:
+        for text in ("Die Warmmiete betraegt 450 EUR monatlich.",
+                     "Bruttomiete einschl. Nebenkosten 520,00 EUR monatl."):
+            with self.subTest(text=text):
+                self.assertIsNone(
+                    self._lies(parse.MONATSMIETE_MUSTER, "monatsmiete", text))
+
+    def test_hausgeld_springt_nicht_ueber_den_satz(self) -> None:
+        self.assertIsNone(self._lies(
+            parse.HAUSGELD_MUSTER, "hausgeld",
+            "Das Hausgeld ist nicht bekannt. Ruecklage 300,00 EUR"))
+
+    def test_rueckstand_ist_kein_hausgeld(self) -> None:
+        self.assertIsNone(self._lies(
+            parse.HAUSGELD_MUSTER, "hausgeld", "Hausgeldrueckstand pro Monat 250,00 EUR"))
+
+    def test_echte_treffer_bleiben(self) -> None:
+        for muster, schluessel, text, soll in (
+            (parse.JAHRESMIETE_MUSTER, "jahresmiete",
+             "aktuelle netto Jahresmiete 2.544 EUR p.a.", 2544.0),
+            (parse.JAHRESMIETE_MUSTER, "jahresmiete", "Jahreskaltmiete: 5400 EUR", 5400.0),
+            (parse.JAHRESMIETE_MUSTER, "jahresmiete",
+             "Mieteinnahmen 6.000,00 EUR p.a.", 6000.0),
+            (parse.HAUSGELD_MUSTER, "hausgeld", "Hausgeld 145,50 EUR", 145.5),
+            (parse.MONATSMIETE_MUSTER, "monatsmiete",
+             "Kaltmiete 320,00 EUR monatlich", 320.0),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self._lies(muster, schluessel, text), soll)
+
+    def test_ziffern_im_zwischenraum_sind_erlaubt(self) -> None:
+        """In -layout-Tabellen steht regelmaessig eine Positionsnummer oder
+        eine Jahreszahl zwischen Beschriftung und Betrag."""
+        for text, soll in (
+            ("Hausgeld (Stand 2024)  145,50 EUR", 145.5),
+            ("[7] Hausgeld je Monat" + " " * 22 + "145,50 EUR", 145.5),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self._lies(parse.HAUSGELD_MUSTER, "hausgeld", text), soll)
+
+    def test_monatsmiete_hinter_einem_datum(self) -> None:
+        self.assertEqual(self._lies(
+            parse.MONATSMIETE_MUSTER, "monatsmiete",
+            "Mietvertrag vom 01.03.2019, Kaltmiete 320,00 EUR mtl."), 320.0)

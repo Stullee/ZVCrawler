@@ -216,33 +216,79 @@ VERVIELFAELTIGER_MUSTER: tuple[re.Pattern[str], ...] = (
 #: Zeilen, in denen "Jahreskaltmiete" NUR als Nenner eines Faktors vorkommt.
 #: Plauen: "[11] Rohertragsvervielfältiger (Verkehrswert / Jahreskaltmiete) 4,54"
 #: Wer diesen 4,54 als Miete liest, rechnet um das Dreissigfache falsch.
+# Der Zwischenraum zwischen Beschriftung und Betrag. Zwei Anforderungen,
+# die sich widersprechen, und beide sind belegt:
+#
+#   Ziffern MUESSEN erlaubt sein - sonst faellt "Hausgeld (Stand 2024)
+#   145,50 EUR" durch, und in -layout-Tabellen steht regelmaessig eine
+#   Positionsnummer dazwischen.
+#
+#   Satzgrenzen duerfen NICHT uebersprungen werden - sonst wird aus
+#   "Das Hausgeld ist nicht bekannt. Ruecklage 300,00 EUR" ein Hausgeld
+#   von 300 EUR, und das geht in die Gesamtinvestition ein.
+#
+# Also: jedes Zeichen ausser Semikolon und Zeilenumbruch, und ein Punkt nur
+# dann, wenn ihm kein Satzanfang folgt. "ca." und "mtl." bleiben damit
+# erlaubt, "bekannt. Ruecklage" nicht.
+_ZWISCHENRAUM = r"(?:[^\n;.]|\.(?!\s+[A-ZÄÖÜ]))"
+
+#: 60 statt 40 Zeichen: in Tabellen aus pdftotext -layout steht die
+#: Beschriftung links und der Betrag rechts, dazwischen viel Leerraum.
+_ABSTAND = _ZWISCHENRAUM + r"{0,60}"
+
+#: Mieten, die keine Kaltmiete sind. Eine Warmmiete enthaelt die
+#: Nebenkosten; sie als Kaltmiete zu rechnen hebt die Rendite scheinbar an.
+_KEINE_KALTMIETE = r"(?<![a-zäöüß])"
 AUSSCHLUSS_MIETE = re.compile(
     r"(?:vervielf(?:ä|ae)ltiger|Verkehrswert\s*/|/\s*Jahres(?:kalt)?miete"
-    r"|Rohertrag\s*/|faktor)",
+    r"|Rohertrag\s*/|faktor"
+    # Eine Warmmiete enthaelt die Nebenkosten, eine Vergleichsmiete gehoert
+    # einem anderen Objekt, eine Sollmiete wird nicht gezahlt.
+    r"|Warmmiete|Bruttomiete|Inklusivmiete|Vergleichsmiete|Sollmiete"
+    r"|einschl(?:ie(?:ß|ss)lich)?\.?\s+Nebenkosten)",
     re.IGNORECASE,
 )
 
 JAHRESMIETE_MUSTER: tuple[re.Pattern[str], ...] = (
     re.compile(
-        r"(?:aktuelle\s+)?(?:netto\s+)?Jahres(?:kalt)?miete[^\n\d]{0,40}" + _BETRAG
-        + r"\s*(?:p\.?\s*a\.?|/\s*a|j(?:ä|ae)hrlich)?",
+        _KEINE_KALTMIETE
+        + r"(?:aktuelle\s+)?(?:netto\s*)?Jahres(?:netto)?(?:kalt)?miete" + _ABSTAND
+        + _BETRAG + r"\s*(?:p\.?\s*a\.?|/\s*a|j(?:ä|ae)hrlich)?",
         re.IGNORECASE,
     ),
-    re.compile(_BETRAG + r"\s*p\.\s*a\.", re.IGNORECASE),
-    re.compile(r"Jahresrohertrag\s*:?\s*" + _BETRAG, re.IGNORECASE),
+    # "p. a." allein sagt nur, dass es ein Jahreswert ist - NICHT, dass es
+    # eine Miete ist. Gemessen als Fehltreffer, alle innerhalb der Grenzen:
+    #   "Verwaltervorguetung 1.200,00 EUR p.a."      -> 1200 als Ist-Miete
+    #   "Bewirtschaftungskosten 2.480,00 EUR p. a."  -> 2480 als Ist-Miete
+    #   "Instandhaltungskosten ... 623,88 EUR p.a."  ->  623 als Ist-Miete
+    # Ein Kostenposten als Miete gelesen ist die teuerste Verwechslung im
+    # System: die Zahl geht unmittelbar in Rendite und Gebotsstaffel.
+    re.compile(
+        _KEINE_KALTMIETE + r"(?:Miete|Mietertrag|Mieteinnahmen?|Rohertrag)"
+        + _ABSTAND + _BETRAG + r"\s*p\.?\s*a\.?",
+        re.IGNORECASE,
+    ),
+    re.compile(r"Jahresrohertrag\s*:?\s*" + _ABSTAND + _BETRAG, re.IGNORECASE),
 )
 
 MONATSMIETE_MUSTER: tuple[re.Pattern[str], ...] = (
     re.compile(
-        r"(?:Netto|Kalt)?miete[^\n\d]{0,40}" + _BETRAG + r"\s*(?:/|pro\s+)?\s*(?:Monat|mtl\.?|monatlich)",
+        _KEINE_KALTMIETE + r"(?:Netto|Kalt)?miete" + _ABSTAND + _BETRAG
+        + r"\s*(?:/|pro\s+)?\s*(?:Monat|mtl\.?|monatlich)",
         re.IGNORECASE,
     ),
-    re.compile(r"monatliche?\s+(?:Netto|Kalt)?miete\s*:?\s*" + _BETRAG, re.IGNORECASE),
+    re.compile(
+        _KEINE_KALTMIETE + r"monatliche?\s+(?:Netto|Kalt)?miete\s*:?" + _ABSTAND
+        + _BETRAG,
+        re.IGNORECASE,
+    ),
 )
 
+#: Ein Hausgeld-RUECKSTAND ist kein Hausgeld, sondern eine Altlast.
+_KEIN_RUECKSTAND = r"(?!r(?:ü|ue)ckstand|schuld|nachzahlung)"
 HAUSGELD_MUSTER: tuple[re.Pattern[str], ...] = (
-    re.compile(r"Hausgeld[^\n\d]{0,40}" + _BETRAG, re.IGNORECASE),
-    re.compile(r"Wohngeld[^\n\d]{0,40}" + _BETRAG, re.IGNORECASE),
+    re.compile(r"Hausgeld" + _KEIN_RUECKSTAND + _ABSTAND + _BETRAG, re.IGNORECASE),
+    re.compile(r"Wohngeld" + _KEIN_RUECKSTAND + _ABSTAND + _BETRAG, re.IGNORECASE),
 )
 
 #: Die Flaecheneinheit ist PFLICHT - ohne sie ist eine Zahl keine Flaeche.
@@ -307,21 +353,48 @@ def baujahr(text: str) -> tuple[int | None, str | None]:
             or treffer.group("jahr3"))
     return (int(jahr) if jahr else None), " ".join(treffer.group(0).split())
 
+#: Ein Sanierungsjahr, kein Sanierungs-STAU und keine Verneinung dahinter.
+#: Gemessen: "Sanierungen seit 1995: keine" ergab 1995 - der Satz steht
+#: woertlich in altenburg_K-2-25.pdf. "Sanierungsstau seit etwa 2010"
+#: ebenso; ein Stau ist das Gegenteil einer Sanierung.
 SANIERUNGSJAHR_MUSTER = re.compile(
-    r"(?:Sanierung|saniert|Modernisierung|modernisiert)[^\n\d]{0,25}(?P<jahr>(?:1[89]|20)\d{2})",
+    r"(?:Sanierung|saniert|Modernisierung|modernisiert)"
+    r"(?!s?(?:stau|r(?:ü|ue)ckstau|bedarf|stand))"
+    r"[^\n\d]{0,25}(?P<jahr>(?:1[89]|20)\d{2})"
+    r"(?![^\n]{0,12}(?:kein|nicht))",
     re.IGNORECASE,
 )
 
+# ---------------------------------------------------------------------------
+#  Verneinungen
+# ---------------------------------------------------------------------------
+#
+# Vier Felder standen stumm falsch, weil die JA-Muster ihre eigene Verneinung
+# mittrafen. Gemessen:
+#     "Eine Innenbesichtigung erfolgte nicht."   -> innenbesichtigung = True
+#     "Das Objekt ist nicht denkmalgeschuetzt."  -> denkmal = True
+# Das erste kostet den Faktor 2,0 auf den Sanierungspuffer, das zweite setzt
+# den Faktor 1,25 faelschlich an. Beides ist Geld.
+#
+# Zwei Bausteine, weil die Verneinung im Deutschen vor ODER hinter dem Wort
+# stehen kann. Lookbehind braucht feste Laenge - deshalb je Wort ein eigener.
+_NICHT_DAVOR = (
+    r"(?<!nicht )(?<!nicht\n)(?<!kein )(?<!keine )(?<!keinen )(?<!ohne )"
+)
+#: Steht die Verneinung dahinter: "erfolgte nicht", "wurde nicht gewaehrt".
+_NICHT_DAHINTER = r"(?!\s*(?:nicht|kein))"
+
 #: Innenbesichtigung - steuert den Faktor 2,0 auf den Sanierungspuffer.
 INNENBESICHTIGUNG_JA = re.compile(
-    r"(?:Au(?:ß|ss)en-\s*und\s*Innenbesichtigung"
-    r"|Innenbesichtigung\s+(?:erfolgte|fand|wurde\s+durchgef)"
-    r"|alle\s+R(?:ä|ae)umlichkeiten[^\n]{0,60}in\s+Augenschein"
+    _NICHT_DAVOR + r"(?:Au(?:ß|ss)en-\s*und\s*Innenbesichtigung"
+    r"|Innenbesichtigung\s+(?:erfolgte|fand|wurde\s+durchgef)" + _NICHT_DAHINTER
+    + r"|alle\s+R(?:ä|ae)umlichkeiten[^\n]{0,60}in\s+Augenschein"
     r"|Besichtigung\s+der\s+Innenr(?:ä|ae)ume)",
     re.IGNORECASE,
 )
 INNENBESICHTIGUNG_NEIN = re.compile(
-    r"(?:keine\s+Innenbesichtigung"
+    r"(?:Innenbesichtigung\s+(?:erfolgte|fand|wurde)[^\n]{0,20}nicht"
+    r"|keine\s+Innenbesichtigung"
     r"|nur\s+(?:eine\s+)?Au(?:ß|ss)enbesichtigung"
     r"|Innenbesichtigung\s+(?:war\s+)?nicht\s+m(?:ö|oe)glich"
     r"|Zutritt\s+(?:zur?\s+\w+\s+)?(?:wurde\s+)?(?:nicht\s+gew(?:ä|ae)hrt|verweigert)"
@@ -330,7 +403,8 @@ INNENBESICHTIGUNG_NEIN = re.compile(
 )
 
 DENKMAL_JA = re.compile(
-    r"(?:Denkmalschutz\s*:?\s*ja|Einzeldenkmal|steht\s+unter\s+Denkmalschutz"
+    _NICHT_DAVOR + r"(?:Denkmalschutz\s*:?\s*ja|Einzeldenkmal"
+    r"|steht\s+unter\s+Denkmalschutz"
     r"|denkmalgesch(?:ü|ue)tzt)",
     re.IGNORECASE,
 )
@@ -338,12 +412,16 @@ DENKMAL_NEIN = re.compile(
     r"(?:Denkmalschutz\s*:?\s*nein"
     r"|(?:steht|liegt)\s+nicht\s+unter\s+Denkmalschutz"
     r"|nicht\s+unter\s+Denkmalschutz\s+steht"
-    r"|kein\s+Denkmalschutz)",
+    r"|nicht\s+denkmalgesch(?:ü|ue)tzt"
+    r"|kein\s+(?:Einzeldenkmal|Denkmalschutz)"
+    r"|kein\s+denkmalgesch(?:ü|ue)tzt)",
     re.IGNORECASE,
 )
 
 VERMIETET_JA = re.compile(
-    r"(?:Vermietungsstand\s*:?\s*vermietet|Miet-?\s*/?\s*Pachtverh(?:ä|ae)ltnisse\s*:?\s*vermietet"
+    _NICHT_DAVOR
+    + r"(?:Vermietungsstand\s*:?\s*vermietet"
+    r"|Miet-?\s*/?\s*Pachtverh(?:ä|ae)ltnisse\s*:?\s*vermietet"
     r"|ist\s+vermietet|derzeit\s+vermietet)",
     re.IGNORECASE,
 )
