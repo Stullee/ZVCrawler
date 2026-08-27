@@ -537,6 +537,89 @@ class TestHoechstgebotStempel(unittest.TestCase):
         self.assertTrue(regeln.bewerte(objekt, self.k).hoechstgebot_traegt_nicht)
 
 
+class TestGesetzlicheGrenzen(unittest.TestCase):
+    """B.11: das Hoechstgebot gegen 5/10 und 7/10.
+
+    Belegt: Verkehrswert 20.000 EUR, Hoechstgebot 8.810 EUR bei einem
+    5/10-Boden von 10.000 EUR - Status 'unvollstaendig', keine einzige
+    Warnung. Wer damit zum Termin faehrt, bekommt nach Paragraph 85a ZVG
+    im ersten Termin keinen Zuschlag.
+    """
+
+    def setUp(self) -> None:
+        self.k = lade()
+
+    def _b11(self, bewertung):
+        treffer = [f for f in bewertung.kaskade if f.regel == "B11"]
+        self.assertEqual(len(treffer), 1, "B.11 fehlt in der Kaskade")
+        return treffer[0]
+
+    def test_unter_dem_boden_wird_gewarnt(self) -> None:
+        objekt = Objekt(aktenzeichen="G 1/26", land="thueringen", ort="Greiz",
+                        einwohner=20000, objektart="Eigentumswohnung",
+                        verkehrswert=20000.0, flaeche=60.0, ist_miete_jahr=1400.0,
+                        hausgeld_monat=30.0,
+                        quellen={f: Herkunft.GUTACHTEN for f in
+                                 ("verkehrswert", "flaeche", "ist_miete", "hausgeld")})
+        bewertung = regeln.bewerte(objekt, self.k, marktuntergrenze=2.60,
+                                   marktuntergrenze_belegt=True)
+        self.assertLess(bewertung.hoechstgebot, bewertung.mindestgebot_5_10)
+        befund = self._b11(bewertung)
+        self.assertIs(befund.ergebnis, Ergebnis.WARNUNG)
+        self.assertIn("85a", befund.begruendung)
+        self.assertIn("zweite Termin", befund.begruendung)
+        self.assertTrue(bewertung.warnungen, "Die Warnflagge muss oben ankommen")
+
+    def test_zwischen_5_10_und_7_10_nennt_paragraph_74a(self) -> None:
+        objekt = Objekt(aktenzeichen="G 2/26", land="thueringen", ort="Greiz",
+                        einwohner=20000, objektart="Eigentumswohnung",
+                        verkehrswert=35600.0,
+                        quellen={"verkehrswert": Herkunft.GUTACHTEN})
+        befund = self._b11(regeln.bewerte(objekt, self.k))
+        self.assertIs(befund.ergebnis, Ergebnis.ERFUELLT)
+        self.assertIn("74a", befund.begruendung)
+
+    def test_ohne_verkehrswert_nicht_anwendbar(self) -> None:
+        objekt = Objekt(aktenzeichen="G 3/26", land="thueringen", ort="Greiz",
+                        einwohner=20000, objektart="Eigentumswohnung")
+        befund = self._b11(regeln.bewerte(objekt, self.k))
+        self.assertIs(befund.ergebnis, Ergebnis.NICHT_ANWENDBAR)
+
+    def test_b11_lehnt_nie_ab(self) -> None:
+        """Ein Gebot unter 5/10 heisst nicht 'schlechtes Objekt', sondern
+        'nicht im ersten Termin'."""
+        objekt = Objekt(aktenzeichen="G 4/26", land="thueringen", ort="Greiz",
+                        einwohner=20000, objektart="Eigentumswohnung",
+                        verkehrswert=20000.0, flaeche=60.0, ist_miete_jahr=1400.0,
+                        hausgeld_monat=30.0,
+                        quellen={f: Herkunft.GUTACHTEN for f in
+                                 ("verkehrswert", "flaeche", "ist_miete", "hausgeld")})
+        bewertung = regeln.bewerte(objekt, self.k, marktuntergrenze=2.60,
+                                   marktuntergrenze_belegt=True)
+        self.assertFalse(self._b11(bewertung).lehnt_ab)
+
+
+class TestZahlschreibweise(unittest.TestCase):
+    """Der Tausendertrenner darf nicht die Kommas IM SATZ treffen."""
+
+    def test_deutsche_schreibweise(self) -> None:
+        self.assertEqual(regeln.zahl_de(8810.0), "8.810")
+        self.assertEqual(regeln.zahl_de(1300000.0), "1.300.000")
+        self.assertEqual(regeln.zahl_de(145.5, 2), "145,50")
+        self.assertEqual(regeln.zahl_de(None), "?")
+
+    def test_satzkomma_bleibt_ein_komma(self) -> None:
+        k = lade()
+        objekt = Objekt(aktenzeichen="Z 1/26", land="sachsen", ort="Kleinstadt",
+                        einwohner=8000, objektart="Eigentumswohnung",
+                        verkehrswert=35600.0,
+                        quellen={"verkehrswert": Herkunft.GUTACHTEN})
+        bewertung = regeln.bewerte(objekt, k)
+        b6 = [f for f in bewertung.kaskade if f.regel == "B6"][0]
+        self.assertIn("Einwohner, unter", b6.begruendung)
+        self.assertNotIn("Einwohner. unter", b6.begruendung)
+
+
 class TestLueckeIstKeinNein(unittest.TestCase):
     """Grundsatz 1: fehlende Angaben fuehren NIE zur Ablehnung.
 

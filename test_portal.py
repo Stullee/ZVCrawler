@@ -195,6 +195,74 @@ class TestKeinAbrufOhneFreischaltung(unittest.TestCase):
             sweep.sichte_portal("sachsen")
 
 
+class TestParagraph13(unittest.TestCase):
+    """Ein Abruf alle 1,5 Sekunden, echter User-Agent mit Kontaktadresse,
+    robots.txt vor dem ersten Lauf pruefen und respektieren.
+
+    Alle drei Luecken sind gegen einen echten lokalen Server gemessen
+    worden: der Auslieferungszustand rief mit kontakt@example.org ab,
+    Weiterleitungen umgingen robots.txt UND die Pause, und Crawl-delay
+    wurde gar nicht gelesen.
+    """
+
+    def setUp(self) -> None:
+        self.ordner = tempfile.TemporaryDirectory()
+        self.addCleanup(self.ordner.cleanup)
+        konfig.vorlagen_anlegen(Path(self.ordner.name))
+        self.k = konfig.lade(Path(self.ordner.name) / "config.toml")
+
+    def test_beispieladresse_taugt_nicht(self) -> None:
+        from zvgsweep import kontakt_taugt
+        for schlecht in ("", "   ", "kontakt@example.org", "deine@adresse.example",
+                         "irgendwas@example.com", "keine-adresse", "a@b"):
+            with self.subTest(kontakt=schlecht):
+                self.assertFalse(kontakt_taugt(schlecht))
+
+    def test_echte_adresse_taugt(self) -> None:
+        from zvgsweep import kontakt_taugt
+        for gut in ("felix@echte-adresse.de", "Kontakt@Firma.example.de ",
+                    "vorname.nachname@gmail.com"):
+            with self.subTest(kontakt=gut):
+                self.assertTrue(kontakt_taugt(gut))
+
+    def test_ohne_adresse_kein_einziger_abruf(self) -> None:
+        """Die Sperre sitzt im Abrufer, damit sie JEDEN Weg ins Netz
+        erfasst - auch die Anreicherung und die Erkundung."""
+        from zvgsweep import Abrufer, KontaktFehlt
+
+        abrufer = Abrufer(self.k)
+        self.assertEqual(abrufer.kontakt, "kontakt@example.org")
+        for name, ruf in (
+            ("hole", lambda: abrufer.hole("http://127.0.0.1:1/x")),
+            ("hole_binaer", lambda: abrufer.hole_binaer("http://127.0.0.1:1/x", 100)),
+            ("robots_erlaubt", lambda: abrufer.robots_erlaubt("http://127.0.0.1:1/x")),
+        ):
+            with self.subTest(weg=name):
+                with self.assertRaises(KontaktFehlt):
+                    ruf()
+
+    def test_der_lauf_bricht_ab_bevor_er_etwas_anlegt(self) -> None:
+        from zvgsweep import KontaktFehlt, Sweep
+
+        ablage = db.Ablage(Path(self.ordner.name) / "z.sqlite3")
+        self.addCleanup(ablage.schliessen)
+        with self.assertRaises(KontaktFehlt):
+            Sweep(self.k, ablage).lauf(["sachsen"])
+        self.assertEqual(ablage.wert("SELECT count(*) FROM lauf"), 0,
+                         "Ein Lauf ohne einen einzigen Abruf gehoert nicht in die Ablage.")
+
+    def test_der_umleitungswaechter_haengt_am_abrufer(self) -> None:
+        """Ohne ihn folgt urlopen der Weiterleitung von selbst, und das Ziel
+        kommt weder durch robots.txt noch durch die Pause."""
+        from zvgsweep import Abrufer, _Umleitungswaechter
+
+        abrufer = Abrufer(self.k)
+        waechter = [h for h in abrufer._oeffner.handlers
+                    if isinstance(h, _Umleitungswaechter)]
+        self.assertEqual(len(waechter), 1)
+        self.assertIs(waechter[0].abrufer, abrufer)
+
+
 class TestZusammenfuehrung(unittest.TestCase):
     """Beide Quellen schreiben auf dasselbe Objekt. Die amtliche Angabe
     schlaegt die des Portalbetreibers (Grundsatz 4)."""

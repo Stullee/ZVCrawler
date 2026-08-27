@@ -53,6 +53,32 @@ class RobotsVerbot(Exception):
     """robots.txt untersagt den Zugriff. Es wird nicht weitergebaut."""
 
 
+class KontaktFehlt(Exception):
+    """Ohne echte Kontaktadresse wird nicht abgerufen (Paragraph 13)."""
+
+
+#: Adressen, die keine sind. Die erste steht so in der Auslieferung.
+BEISPIELADRESSEN: tuple[str, ...] = (
+    "kontakt@example.org", "deine@adresse.example", "mail@example.com",
+)
+
+
+def kontakt_taugt(kontakt: str) -> bool:
+    """Ist das eine echte Kontaktadresse?
+
+    Paragraph 13 verlangt einen User-Agent mit Kontaktadresse. Eine
+    Beispieladresse erfuellt das nicht - wer sie stehen laesst, ruft anonym
+    ab und nimmt dem Seitenbetreiber die Moeglichkeit, sich zu melden.
+    """
+    sauber = (kontakt or "").strip().lower()
+    if not sauber or sauber in BEISPIELADRESSEN:
+        return False
+    if "@" not in sauber or "." not in sauber.split("@")[-1]:
+        return False
+    # example.org, example.com, example.net sind zu Beispielzwecken reserviert.
+    return not sauber.split("@")[-1].startswith("example.")
+
+
 @dataclass
 class Ergebnis:
     gesichtet: int = 0
@@ -98,6 +124,33 @@ class Ergebnis:
 # ---------------------------------------------------------------------------
 
 
+class _Umleitungswaechter(urllib.request.HTTPRedirectHandler):
+    """Prueft jeden Sprung einer Weiterleitung einzeln.
+
+    urlopen folgt einer Weiterleitung von selbst. Ohne diesen Waechter kam
+    das ZIEL nie durch robots.txt und nie durch die Pause: gemessen wurde
+    ein Disallow-Pfad ausgeliefert, und beide Abrufe trafen im selben
+    Augenblick ein. Bei einem Wirtssprung waere die robots.txt des
+    Zielwirts ueberhaupt nie gelesen worden.
+    """
+
+    def __init__(self, abrufer: "Abrufer") -> None:
+        super().__init__()
+        self.abrufer = abrufer
+
+    def redirect_request(self, anfrage, antwort, code, meldung, kopf, ziel):  # noqa: ANN001
+        neue = super().redirect_request(anfrage, antwort, code, meldung, kopf, ziel)
+        if neue is None:
+            return None
+        if not self.abrufer.robots_erlaubt(ziel):
+            raise RobotsVerbot(
+                f"Die Weiterleitung nach {ziel} ist durch robots.txt von "
+                f"{urlparse(ziel).netloc} untersagt."
+            )
+        self.abrufer._warten()
+        return neue
+
+
 class Abrufer:
     """HTTP-Abruf mit Abstand, Kennung und robots.txt-Pruefung."""
 
@@ -105,10 +158,25 @@ class Abrufer:
         self.k = k
         self.abstand = float(k("sweep.abstand_sekunden"))
         self.zeitgrenze = float(k("sweep.zeitueberschreitung", 30))
-        kontakt = str(k("sweep.kontakt"))
-        self.user_agent = str(k("sweep.user_agent")).replace("{kontakt}", kontakt)
+        self.kontakt = str(k("sweep.kontakt", "")).strip()
+        self.user_agent = str(k("sweep.user_agent")).replace("{kontakt}", self.kontakt)
         self.zuletzt = 0.0
         self._robots: dict[str, urllib.robotparser.RobotFileParser] = {}
+        # Ein eigener Oeffner, damit jede Weiterleitung durch die Pruefung geht.
+        self._oeffner = urllib.request.build_opener(_Umleitungswaechter(self))
+
+    def _kontakt_pruefen(self) -> None:
+        """Vor JEDEM Abruf. Die Pruefung sitzt hier und nicht im Lauf, damit
+        sie auch die Anreicherung und die Erkundung erfasst - es gibt keinen
+        zweiten Weg ins Netz."""
+        if not kontakt_taugt(self.kontakt):
+            raise KontaktFehlt(
+                f"Die Kontaktadresse ist {self.kontakt or 'leer'} und damit keine "
+                "echte Adresse. Paragraph 13 des Projektauftrags verlangt einen "
+                "User-Agent mit Kontaktadresse; ohne sie wird nichts abgerufen. "
+                "Einzutragen in den Add-on-Optionen unter 'kontakt' oder in "
+                "config.toml unter [sweep] kontakt."
+            )
 
     def _warten(self) -> None:
         vergangen = time.monotonic() - self.zuletzt
@@ -124,6 +192,7 @@ class Abrufer:
         """
         if not self.k("sweep.robots_pruefen", True):
             return True
+        self._kontakt_pruefen()
         teile = urlparse(url)
         wurzel = f"{teile.scheme}://{teile.netloc}"
         leser = self._robots.get(wurzel)
@@ -135,6 +204,9 @@ class Abrufer:
                 anfrage = urllib.request.Request(
                     urljoin(wurzel, "/robots.txt"), headers={"User-Agent": self.user_agent}
                 )
+                # Absichtlich urlopen und NICHT der eigene Oeffner: der
+                # Umleitungswaechter fragt robots_erlaubt, und das sind wir
+                # gerade selbst - das gaebe eine Endlosschleife.
                 with urllib.request.urlopen(anfrage, timeout=self.zeitgrenze) as antwort:
                     leser.parse(antwort.read().decode("utf-8", "replace").splitlines())
             except urllib.error.HTTPError as fehler:
@@ -149,6 +221,16 @@ class Abrufer:
                             "vorsichtshalber weitergemacht", wurzel, fehler)
                 leser.allow_all = True
             self._robots[wurzel] = leser
+            # robots.txt darf mehr Abstand verlangen, als wir ansetzen.
+            # "robots.txt respektieren" schliesst Crawl-delay ein.
+            try:
+                verlangt = leser.crawl_delay(self.user_agent)
+            except Exception:                    # noqa: BLE001
+                verlangt = None
+            if verlangt and float(verlangt) > self.abstand:
+                log.info("%s verlangt %.1f s Abstand statt %.1f s - wird eingehalten",
+                         wurzel, float(verlangt), self.abstand)
+                self.abstand = float(verlangt)
         return leser.can_fetch(self.user_agent, url)
 
     def hole_binaer(self, url: str, max_bytes: int = 40_000_000) -> bytes:
@@ -158,6 +240,7 @@ class Abrufer:
         Die Groessengrenze verhindert, dass ein versehentlich verlinkter
         Datenberg den Speicher fuellt.
         """
+        self._kontakt_pruefen()
         if not self.robots_erlaubt(url):
             raise RobotsVerbot(
                 f"robots.txt von {urlparse(url).netloc} untersagt den Abruf von {url}."
@@ -167,7 +250,7 @@ class Abrufer:
             "User-Agent": self.user_agent,
             "Accept": "application/pdf,*/*",
         })
-        with urllib.request.urlopen(anfrage, timeout=self.zeitgrenze) as antwort:
+        with self._oeffner.open(anfrage, timeout=self.zeitgrenze) as antwort:
             rohdaten = antwort.read(max_bytes + 1)
         if len(rohdaten) > max_bytes:
             raise ValueError(
@@ -177,6 +260,7 @@ class Abrufer:
 
     def hole(self, url: str) -> str:
         """Ruft eine Seite ab. Verstoss gegen robots.txt -> RobotsVerbot."""
+        self._kontakt_pruefen()
         if not self.robots_erlaubt(url):
             raise RobotsVerbot(
                 f"robots.txt von {urlparse(url).netloc} untersagt den Abruf von {url}. "
@@ -188,7 +272,7 @@ class Abrufer:
             "Accept": "text/html,application/xhtml+xml",
             "Accept-Language": "de-DE,de;q=0.9",
         })
-        with urllib.request.urlopen(anfrage, timeout=self.zeitgrenze) as antwort:
+        with self._oeffner.open(anfrage, timeout=self.zeitgrenze) as antwort:
             rohdaten = antwort.read()
         return rohdaten.decode("utf-8", "replace")
 
@@ -432,6 +516,16 @@ class Sweep:
         beginn = time.monotonic()
         ergebnis = Ergebnis()
         laender = laender or [str(x) for x in self.k("sweep.laender")]
+
+        # Paragraph 13 zuerst. Der Abrufer wuerde ohnehin abbrechen, aber ohne
+        # diese Pruefung entstuende vorher eine Lauf-Zeile, die nie einen
+        # Abruf gemacht hat - und die Meldung stuende erst am Ende.
+        if not kontakt_taugt(self.abrufer.kontakt):
+            raise KontaktFehlt(
+                f"Die Kontaktadresse ist {self.abrufer.kontakt or 'leer'} und damit "
+                "keine echte Adresse. Es wird nichts abgerufen (Paragraph 13). "
+                "Einzutragen in den Add-on-Optionen unter 'kontakt'."
+            )
 
         stand = self.k.regelstand()
         regelstand_id, regelstand_neu = self.ablage.regelstand_sichern(stand)

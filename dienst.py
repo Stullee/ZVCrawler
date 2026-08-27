@@ -153,6 +153,16 @@ def main(argumente: list[str] | None = None) -> int:
     if neue:
         log.info("%d neue Aufgabe(n) aus den Terminen abgeleitet", neue)
 
+    from zvgsweep import kontakt_taugt
+    if not kontakt_taugt(str(k("sweep.kontakt", ""))):
+        log.warning(
+            "Die Kontaktadresse ist %r und damit keine echte Adresse. Es wird "
+            "NICHTS abgerufen, bis sie gesetzt ist (Paragraph 13). Der Dienst "
+            "laeuft trotzdem, damit sie eingetragen werden kann - in den "
+            "Add-on-Optionen unter 'kontakt' oder in %s unter [sweep] kontakt.",
+            str(k("sweep.kontakt", "")), k.pfad,
+        )
+
     server = web.starte(k, ablage, werte.port)
     log.info("Oberfläche erreichbar auf Port %s", server.server_address[1])
 

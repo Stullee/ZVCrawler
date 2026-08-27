@@ -231,6 +231,17 @@ aktiv = true
 modus = "ko"
 titel = "Bodenmiete <= Marktuntergrenze (a) und VW-Obergrenze (b)"
 
+# B.11 haelt das Hoechstgebot gegen die beiden gesetzlichen Grenzen.
+# Kein Ausschluss: ein Hoechstgebot unter 5/10 heisst nicht, dass das Objekt
+# schlecht ist - es heisst, dass der ERSTE Termin ausscheidet und der zweite
+# in Betracht kommt. Das gehoert gesagt, bevor jemand hinfaehrt.
+# Belegter Anlass: Verkehrswert 20.000 EUR, Hoechstgebot 8.810 EUR bei einem
+# 5/10-Boden von 10.000 EUR - Status 'unvollstaendig', keine einzige Warnung.
+[regeln.b11]
+aktiv = true
+modus = "warnung"
+titel = "Hoechstgebot gegen 5/10 und 7/10 (Paragraph 85a, 74a ZVG)"
+
 [regeln.b10]
 aktiv = true
 modus = "rechnung"

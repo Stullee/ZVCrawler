@@ -637,6 +637,19 @@ def _ebenenhinweis(ebene: str) -> str:
     return ""
 
 
+def zahl_de(betrag: float | None, stellen: int = 0) -> str:
+    """Eine Zahl in deutscher Schreibweise, ohne Waehrungszeichen.
+
+    Bisher wurde der ganze Satz durch replace(",", ".") geschickt, um den
+    Tausendertrenner zu drehen. Das traf auch die Kommas IM SATZ:
+    "Zuschlagsfaehig, aber ein Glaeubiger" wurde zu "Zuschlagsfaehig. aber".
+    Hier wird nur die Zahl angefasst.
+    """
+    if betrag is None:
+        return "?"
+    return f"{betrag:,.{stellen}f}".replace(",", "\u00a0").replace(".", ",").replace("\u00a0", ".")
+
+
 def _ist_belegt(objekt: Objekt, feld: str, wert: Any) -> bool:
     """Traegt dieser Wert? Zahl vorhanden UND Herkunft belegt.
 
@@ -803,8 +816,8 @@ def bewerte(
                 f"Jahreskaltmiete {miete:,.0f} EUR - {mietweg} ({belegt.value}).".replace(",", ".")))
         elif miete:
             kaskade.append(_befund(k, "b3", Ergebnis.OFFEN,
-                f"Jahreskaltmiete {miete:,.0f} EUR hergeleitet ({mietweg}), aber ohne "
-                f"belegte Herkunft. Wer die Zahl gesetzt hat, ist nicht festgehalten.".replace(",", "."),
+                f"Jahreskaltmiete {zahl_de(miete)} EUR hergeleitet ({mietweg}), aber ohne "
+                "belegte Herkunft. Wer die Zahl gesetzt hat, ist nicht festgehalten.",
                 fehlend=("Ist-Miete",)))
             fehlend.append("Ist-Miete (B.3)")
         else:
@@ -853,7 +866,8 @@ def bewerte(
                 f"{objekt.ort}: {objekt.einwohner:,} Einwohner.".replace(",", ".")))
         else:
             kaskade.append(_befund(k, "b6", Ergebnis.VERLETZT,
-                f"{objekt.ort}: {objekt.einwohner:,} Einwohner, unter {mindest:,}.".replace(",", ".")))
+                f"{objekt.ort}: {zahl_de(objekt.einwohner)} Einwohner, "
+                f"unter {zahl_de(mindest)}."))
 
     # --- B.7  Leerstand (Rechenschritt, kein K.o.) -------------------------
     if k.regel("b7").get("aktiv"):
@@ -921,6 +935,31 @@ def bewerte(
             kaskade.append(_befund(k, "b9", Ergebnis.VERLETZT,
                 f"B.9b reisst: Verkehrswert {vw:,.0f} EUR uebersteigt die Obergrenze "
                 f"{vw_grenze:,.0f} EUR bei {puffer:,.0f} EUR Sanierung.".replace(",", ".")))
+
+    # --- B.11 Hoechstgebot gegen die gesetzlichen Grenzen -------------------
+    # Beide Zahlen wurden bisher gerechnet und von keiner Regel gelesen.
+    if k.regel("b11").get("aktiv"):
+        if hoechstgebot is None or boden is None:
+            kaskade.append(_befund(k, "b11", Ergebnis.NICHT_ANWENDBAR,
+                "Ohne Verkehrswert oder ohne moegliches Gebot nicht pruefbar."))
+        elif hoechstgebot < boden:
+            luecke = boden - hoechstgebot
+            kaskade.append(_befund(k, "b11", Ergebnis.WARNUNG,
+                f"Hoechstgebot {zahl_de(hoechstgebot)} EUR liegt {zahl_de(luecke)} EUR unter "
+                f"der 5/10-Grenze ({zahl_de(boden)} EUR). Im ERSTEN Termin ist kein Gebot "
+                "zuschlagsfaehig (Paragraph 85a ZVG) - erst der zweite Termin kommt "
+                "in Betracht."))
+        elif grenze_7_10 is not None and hoechstgebot < grenze_7_10:
+            kaskade.append(_befund(k, "b11", Ergebnis.ERFUELLT,
+                f"Hoechstgebot {zahl_de(hoechstgebot)} EUR liegt zwischen 5/10 "
+                f"({zahl_de(boden)}) und 7/10 ({zahl_de(grenze_7_10)} EUR). Zuschlagsfaehig, "
+                "aber ein Glaeubiger kann die Versagung beantragen "
+                "(Paragraph 74a ZVG)."))
+        else:
+            kaskade.append(_befund(k, "b11", Ergebnis.ERFUELLT,
+                f"Hoechstgebot {zahl_de(hoechstgebot)} EUR erreicht die 7/10-Grenze "
+                f"({zahl_de(grenze_7_10)} EUR) - kein Versagungsantrag nach "
+                "Paragraph 74a moeglich."))
 
     # --- Aufgehobener Termin (Falle 4) -------------------------------------
     if objekt.aufgehoben:
