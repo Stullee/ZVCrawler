@@ -211,6 +211,50 @@ Vollgutachten (5 und 10 Felder), Altenburg und Chemnitz kurze Exposés (4 und
 Suchmuster greifen kann. Der Diagnosebericht zählt beides getrennt: Dateien
 je Art, und Dateien ohne Textebene.
 
+## Zweite Quelle: das amtliche Justizportal
+
+Die erste Quelle ist die Aufbereitung eines Portalbetreibers. **zvg-portal.de
+ist die Bekanntmachung des Gerichts selbst** — und dort steht, was uns fehlt:
+der Termin mit **Uhrzeit** (ohne die fährt niemand hin), der festgesetzte
+Verkehrswert, die Grundbuchangaben und die Objektbeschreibung des Gerichts.
+Bei vielen Gerichten hängt dort auch das Gutachten.
+
+Werte von dort tragen die Herkunft `amtlich` und schlagen damit die
+Trefferliste (Grundsatz 4). Genau das ist gewollt, wenn beide Quellen
+verschiedene Termine oder Verkehrswerte nennen.
+
+Die Objektbeschreibung des Gerichts ist amtlicher Text und **kein
+KI-Erzeugnis** — anders als bei der ersten Quelle darf sie ausgewertet
+werden. Die Suchmuster laufen darüber, mit derselben Prüfung wie überall: ein
+Feld ohne auffindbares wörtliches Zitat fällt weg.
+
+### Sie ist im Auslieferungszustand abgeschaltet
+
+Das ist keine Vorsicht, sondern § 13 des Projektauftrags: `robots.txt` wird
+**vor dem ersten Lauf** geprüft und respektiert. Untersagt sie den Zugriff,
+bleibt die Anbindung aus.
+
+```bash
+python3 erkunde_portal.py --land sachsen-anhalt
+```
+
+Das Werkzeug tut drei Dinge und bricht nach jedem Schritt ab, der schiefgeht:
+
+1. `robots.txt` holen und **auswerten**. Untersagt sie den Zugriff, endet es
+   hier — mit einer Meldung, die genau das sagt.
+2. Eine Trefferliste holen und den Parser darüber laufen lassen.
+3. Einen Bericht über die **Bauform** der Seite schreiben: welche
+   Beschriftungen vorkommen, wie viele Tabellenzeilen es gibt, wie eine Zeile
+   aussieht. Damit lässt sich der Parser nachziehen, ohne dass jemand die
+   Seite selbst sehen muss.
+
+Erst wenn dieser Bericht sagt *der Zugriff ist erlaubt* und der Parser trifft,
+wird in `config.toml` unter `[sweep.quellen.zvgportal]` `aktiv = true` gesetzt.
+
+Der Parser arbeitet **nicht über feste Spaltenpositionen**, sondern über
+Beschriftungen im Text (`Aktenzeichen:`, `Verkehrswert:`). Eine Tabellenspalte
+verschiebt sich beim nächsten Umbau der Seite, eine Beschriftung nicht.
+
 ## Diagnose
 
 Wenn etwas nicht stimmt, erzeugt die Anwendung einen Bericht, den man
@@ -270,7 +314,7 @@ bisherige wird als `<name>.vorher-<datum>` danebengelegt, nicht weggeworfen.
 python3 -m unittest -v
 ```
 
-317 Tests, nur Standardbibliothek. Darunter alle sieben von Hand
+361 Tests, nur Standardbibliothek. Darunter alle sieben von Hand
 nachgerechneten Fälle des Regelwerks (Altenburg, Chemnitz, Plauen, Görlitz,
 Greiz, Oschersleben, VW-Obergrenzen), die Trennung von Aktenzeichen und
 angeklebtem Preis, und die vier Exposés — **einschließlich der Fälle, in

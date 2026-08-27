@@ -141,6 +141,32 @@ eine veraltete `gemeinden.csv`, ohne es zu merken. Der Diagnosebericht sagt,
 ob es sich lohnt; die bisherige Fassung wird beim Einspielen daneben
 gesichert.
 
+## Zweite Quelle einschalten (zvg-portal.de)
+
+Das amtliche Justizportal führt den Termin mit **Uhrzeit**, den festgesetzten
+Verkehrswert, die Grundbuchangaben und die Objektbeschreibung des Gerichts.
+Es ist im Auslieferungszustand **abgeschaltet** — § 13 verlangt, dass
+`robots.txt` vor dem ersten Abruf geprüft wird.
+
+So prüfst du das. Im Add-on unter **Terminal** oder über SSH:
+
+```bash
+docker exec addon_zvgsweep python3 /app/erkunde_portal.py --land sachsen-anhalt
+```
+
+Der Bericht landet unter `/share/zvg/erkundung-portal-sachsen-anhalt.md`.
+Schick ihn mir — daraus geht hervor, ob der Zugriff erlaubt ist und ob der
+Parser die Seite trifft.
+
+- Steht dort **„robots.txt UNTERSAGT den Zugriff"**: dann bleibt es aus. Nicht
+  einschalten, nicht umgehen. Es wird dann auch kein weiterer Abruf gemacht.
+- Steht dort **„Der Zugriff ist erlaubt"**: dann in
+  `/config/zvg/config.toml` unter `[sweep.quellen.zvgportal]` `aktiv = true`
+  setzen und das Add-on neu starten.
+
+Angaben von dort tragen die Herkunft `amtlich` und schlagen die der ersten
+Quelle. Auf der Objektseite steht bei jedem Feld, woher es kommt.
+
 ## Wo was liegt
 
 | Pfad | Inhalt |
@@ -152,6 +178,7 @@ gesichert.
 | `/data/zvg.sqlite3` | Objekte, Bewertungen, Aufgaben, Läufe. |
 | `/share/zvg/` | Berichte und Dossiers. |
 | `/share/zvg/gutachten/` | Heruntergeladene PDFs, nach Aktenzeichen benannt. |
+| `/share/zvg/erkundung-portal-*.md` | Bericht des Erkundungswerkzeugs für die zweite Quelle. |
 
 ## Ohne Home Assistant
 

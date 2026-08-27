@@ -77,6 +77,9 @@ class Ergebnis:
     verworfen: Counter = field(default_factory=Counter)
     #: Objekte, die in diesem Lauf schon einmal geschrieben wurden.
     geschrieben: set = field(default_factory=set)
+    #: Verfahren aus dem amtlichen Justizportal.
+    aus_portal: int = 0
+    neu_aus_portal: int = 0
     detailseiten: int = 0
     pdf_gelesen: int = 0
     felder_aus_gutachten: int = 0
@@ -274,6 +277,88 @@ class Sweep:
             return float(werte[0]), float(werte[1])
         return None
 
+    # -- Zweite Quelle: das amtliche Justizportal ----------------------------
+
+    def sichte_portal(self, land: str) -> list[dict[str, Any]]:
+        """Verfahren aus dem Justizportal - die amtliche Bekanntmachung.
+
+        Abgeschaltet, solange [sweep.quellen.zvgportal] aktiv = false steht.
+        robots.txt wird ueber denselben Abrufer geprueft wie ueberall sonst;
+        untersagt sie den Zugriff, fliegt RobotsVerbot und der Lauf endet
+        (Paragraph 13).
+        """
+        if not self.k("sweep.quellen.zvgportal.aktiv", False):
+            return []
+
+        import zvgportal
+
+        url = zvgportal.listen_url(
+            str(self.k("sweep.quellen.zvgportal.basis")), land,
+            str(self.k("sweep.quellen.zvgportal.liste")),
+        )
+        if url is None:
+            return []
+        try:
+            html = self.abrufer.hole(url)
+        except RobotsVerbot:
+            raise
+        except (urllib.error.HTTPError, urllib.error.URLError, OSError,
+                TimeoutError) as fehler:
+            log.warning("Justizportal %s nicht abrufbar: %s", land, fehler)
+            return []
+
+        eintraege = zvgportal.parse_liste(html, land, self._vw_grenzen())
+        for eintrag in eintraege:
+            if eintrag.get("url"):
+                eintrag["url"] = urljoin(url, str(eintrag["url"]))
+        log.info("Justizportal %s: %d Verfahren", land, len(eintraege))
+        return eintraege
+
+    def _aus_dem_portal(self, eintrag: dict[str, Any], regelstand_id: int,
+                        ergebnis: Ergebnis) -> None:
+        """Uebernimmt ein Portalverfahren.
+
+        Die Herkunft ist AMTLICH: das ist die Bekanntmachung des Gerichts
+        selbst, nicht die Aufbereitung eines Portalbetreibers. Sie schlaegt
+        damit die Trefferliste (Grundsatz 4) - und genau das ist gewollt,
+        wenn beide Quellen verschiedene Termine oder Verkehrswerte nennen.
+        """
+        az = str(eintrag.get("aktenzeichen") or "").strip()
+        if not az:
+            ergebnis.verworfen["Portal: ohne Aktenzeichen"] += 1
+            return
+
+        felder: dict[str, Any] = {"aktenzeichen": az, "land": eintrag["land"]}
+        quellen: dict[str, str] = {}
+        for feld in ("ort", "plz", "strasse", "objektart", "gericht",
+                     "verkehrswert", "aufgehoben"):
+            wert = eintrag.get(feld)
+            if wert is not None and wert != "":
+                felder[feld] = wert
+                quellen[feld] = Herkunft.AMTLICH.value
+
+        if eintrag.get("url"):
+            felder["portal_url"] = eintrag["url"]
+            quellen["portal_url"] = Herkunft.AMTLICH.value
+
+        gemeinde = self.gemeinden.finde(eintrag.get("ort"), eintrag.get("land"))
+        if gemeinde is not None and gemeinde.einwohner is not None:
+            felder["einwohner"] = gemeinde.einwohner
+            quellen["einwohner"] = (Herkunft.AMTLICH.value if gemeinde.ist_belegt
+                                    else Herkunft.VORLAGE.value)
+
+        objekt_id, war_neu = self.ablage.objekt_sichern(felder, quellen)
+        if war_neu:
+            ergebnis.neu_aus_portal += 1
+
+        # Der Portaltermin traegt eine Uhrzeit - die erste Quelle nicht.
+        if eintrag.get("termin"):
+            self.ablage.termin_sichern(
+                objekt_id, str(eintrag["termin"]), eintrag.get("gericht"),
+                uhrzeit=str(eintrag.get("uhrzeit") or ""), art="Justizportal",
+            )
+        ergebnis.aus_portal += 1
+
     def _volle_adresse(self, pfad: str | None) -> str | None:
         """Macht aus einem Pfad eine vollstaendige Adresse.
 
@@ -368,6 +453,11 @@ class Sweep:
                 except RobotsVerbot as verbot:
                     ergebnis.fehler.append(str(verbot))
                     raise
+                # Das Justizportal zuerst: seine Angaben sind amtlich und
+                # sollen die der Trefferliste schlagen, nicht umgekehrt.
+                for eintrag in self.sichte_portal(land):
+                    self._aus_dem_portal(eintrag, regelstand_id, ergebnis)
+
                 for eintrag in eintraege:
                     ergebnis.gesichtet += 1
                     ergebnis.roh_schluessel.update(eintrag.get("roh_schluessel") or [])
@@ -409,6 +499,8 @@ class Sweep:
                     "beispiele": ergebnis.roh_beispiele,
                     "verworfen": dict(ergebnis.verworfen),
                     "gesichtet": ergebnis.gesichtet,
+                    "portal": {"verfahren": ergebnis.aus_portal,
+                               "neu": ergebnis.neu_aus_portal},
                     "anreicherung": {
                         "detailseiten": ergebnis.detailseiten,
                         "pdf_gelesen": ergebnis.pdf_gelesen,

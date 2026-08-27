@@ -246,6 +246,36 @@ robots_pruefen   = true       # Paragraph 13: robots.txt vor dem ersten Lauf pru
 
 [sweep.quellen]
 basis = "https://zvgscout.com"
+# ---------------------------------------------------------------------------
+# [sweep.quellen.zvgportal] - Zweite Quelle: das amtliche Justizportal
+#
+#   ABGESCHALTET IM AUSLIEFERUNGSZUSTAND. Erst einschalten, wenn
+#   erkunde_portal.py bestaetigt hat, dass robots.txt den Zugriff ERLAUBT
+#   und der Parser auf der echten Seite trifft:
+#
+#       python3 erkunde_portal.py --land sachsen-anhalt
+#
+#   Untersagt robots.txt den Zugriff, bleibt aktiv = false. Das ist keine
+#   Einstellungsfrage, sondern Paragraph 13 des Projektauftrags.
+#
+#   Warum ueberhaupt: das Justizportal ist die AMTLICHE Veroeffentlichung
+#   der Terminsbestimmung. Dort steht, was das Gericht selbst bekannt macht -
+#   Termin mit Uhrzeit, Verkehrswert, Grundbuchangaben, Objektbeschreibung -
+#   und bei vielen Gerichten haengt das Gutachten daran.
+# ---------------------------------------------------------------------------
+[sweep.quellen.zvgportal]
+aktiv = false
+basis = "https://www.zvg-portal.de"
+# {land} wird durch das Kfz-Kuerzel ersetzt (sn, st, th, bb, mv).
+# Aendert das Portal seine Adressen, ist das eine Konfigurationsaenderung.
+liste  = "index.php?button=Termine%20suchen&all=0&land_abk={land}"
+detail = "index.php?button=showZvg&zvg_id={id}&land_abk={land}"
+# Wie viele Detailseiten je Lauf. Abstand 1,5 s gilt auch hier.
+detail_max_je_lauf = 25
+# Die Objektbeschreibung des Gerichts ist amtlicher Text, kein KI-Erzeugnis -
+# anders als bei der ersten Quelle darf sie ausgewertet werden.
+beschreibung_auswerten = true
+
 [sweep.quellen.landcode]
 sachsen                 = "b_land_14"
 "sachsen-anhalt"        = "b_land_15"

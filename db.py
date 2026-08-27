@@ -83,6 +83,11 @@ CREATE TABLE IF NOT EXISTS objekt (
     aufgehoben    INTEGER,
     einwohner     INTEGER,
 
+    -- Adresse der Detailseite im amtlichen Justizportal. Getrennt von url,
+    -- weil beide Quellen ihre eigene Seite haben und beide gebraucht werden.
+    portal_url    TEXT,
+    portal_geholt_am TEXT,
+
     zustandstext  TEXT,
     gutachtenzitat TEXT,
     pdf_links     TEXT,             -- JSON-Liste
@@ -313,6 +318,8 @@ class Ablage:
         ("dokument", "textebene", "INTEGER"),
         ("dokument", "seiten", "INTEGER"),
         ("referenz_miete", "ebene", "TEXT"),
+        ("objekt", "portal_url", "TEXT"),
+        ("objekt", "portal_geholt_am", "TEXT"),
     )
 
     def _nachruesten(self) -> None:

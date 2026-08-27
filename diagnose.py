@@ -341,6 +341,37 @@ def _pruefe_anreicherung(bericht: Bericht, k: Any) -> None:
     )
 
 
+def _pruefe_portal(bericht: Bericht, k: Any, ablage: Any) -> None:
+    """Zweite Quelle: das amtliche Justizportal.
+
+    Paragraph 13: robots.txt vor dem ersten Lauf pruefen. Die Anbindung
+    bleibt abgeschaltet, bis erkunde_portal.py das bestaetigt hat - dieser
+    Abschnitt sagt, wo das steht.
+    """
+    if not k("sweep.quellen.zvgportal.aktiv", False):
+        bericht.pruefe(
+            "Justizportal", "aus",
+            "abgeschaltet ([sweep.quellen.zvgportal] aktiv = false)",
+            "Die amtliche Quelle. Vor dem Einschalten robots.txt pruefen: "
+            "`python3 erkunde_portal.py --land sachsen-anhalt`. Untersagt sie "
+            "den Zugriff, bleibt es aus - das ist keine Einstellungsfrage.",
+        )
+        return
+
+    mit_portal = ablage.wert(
+        "SELECT count(*) FROM objekt WHERE portal_url IS NOT NULL"
+        "   AND portal_url <> ''") or 0
+    geholt = ablage.wert(
+        "SELECT count(*) FROM objekt WHERE portal_geholt_am IS NOT NULL") or 0
+    amtlich = ablage.wert(
+        "SELECT count(*) FROM objekt WHERE quelle_je_feld LIKE '%\"amtlich\"%'") or 0
+    bericht.pruefe(
+        "Justizportal", "gut",
+        f"eingeschaltet, {mit_portal} Objekt(e) mit Portalseite, "
+        f"{geholt} davon geholt, {amtlich} mit amtlich belegtem Feld",
+    )
+
+
 def _pruefe_gemeinden(bericht: Bericht, k: Any) -> None:
     """Prueft das benutzte Verzeichnis - und ob die mitgelieferte Fassung besser ist.
 
@@ -410,6 +441,46 @@ def _zahlen(ablage: Any) -> str:
             anzahl = "—"
         zeilen.append(f"| {tabelle} | {anzahl} |")
     return "\n".join(zeilen)
+
+
+def _portallage(k: Any, ablage: Any) -> str:
+    """Was die amtliche Quelle beigetragen hat."""
+    if not k("sweep.quellen.zvgportal.aktiv", False):
+        return ("_Abgeschaltet._ Die amtliche Quelle ist der Weg zu Termin mit "
+                "Uhrzeit, Grundbuchangaben und der Objektbeschreibung des "
+                "Gerichts. Vor dem Einschalten robots.txt pruefen:\n\n"
+                "```\npython3 erkunde_portal.py --land sachsen-anhalt\n```\n\n"
+                "Untersagt robots.txt den Zugriff, bleibt die Anbindung aus "
+                "(Paragraph 13). Den Bericht des Werkzeugs bitte mitschicken.")
+
+    zeile = ablage.eine(
+        "SELECT roh_felder, beginn FROM lauf WHERE roh_felder LIKE '%portal%'"
+        " ORDER BY id DESC LIMIT 1")
+    zahlen = {}
+    if zeile is not None:
+        try:
+            zahlen = (json.loads(zeile["roh_felder"] or "{}") or {}).get("portal") or {}
+        except json.JSONDecodeError:
+            zahlen = {}
+
+    mit_portal = ablage.wert(
+        "SELECT count(*) FROM objekt WHERE portal_url IS NOT NULL"
+        "   AND portal_url <> ''") or 0
+    geholt = ablage.wert(
+        "SELECT count(*) FROM objekt WHERE portal_geholt_am IS NOT NULL") or 0
+    mit_uhrzeit = ablage.wert(
+        "SELECT count(*) FROM termin WHERE uhrzeit IS NOT NULL AND uhrzeit <> ''") or 0
+
+    teile = [
+        f"- Im letzten Lauf gesichtet: **{zahlen.get('verfahren', 0)}** Verfahren, "
+        f"davon neu: {zahlen.get('neu', 0)}",
+        f"- Objekte mit Portalseite: **{mit_portal}**, davon Detailseite geholt: {geholt}",
+        f"- Termine mit Uhrzeit: **{mit_uhrzeit}** — die fuehrt nur die amtliche Quelle",
+    ]
+    if mit_portal and not geholt:
+        teile.append("- **Noch keine Detailseite geholt.** Dort steht die "
+                     "Objektbeschreibung des Gerichts und dort haengen die Gutachten.")
+    return "\n".join(teile)
 
 
 def _status(ablage: Any) -> str:
@@ -1104,6 +1175,7 @@ def erzeuge(k: Any, ablage: Any, *, voll: bool = False,
     _pruefe_konfiguration(bericht, k)
     _pruefe_ablage(bericht, k, ablage)
     _pruefe_anbindungen(bericht, k)
+    _pruefe_portal(bericht, k, ablage)
     _pruefe_gemeinden(bericht, k)
     _pruefe_anreicherung(bericht, k)
 
@@ -1160,6 +1232,7 @@ def erzeuge(k: Any, ablage: Any, *, voll: bool = False,
         ("Streuung der Rechenwerte", lambda: _streuung(ablage)),
         ("Anreicherung", lambda: _anreicherung(ablage)),
         ("Was die Quelle liefert", lambda: _quellfelder(ablage)),
+        ("Zweite Quelle: Justizportal", lambda: _portallage(k, ablage)),
         ("Status der Objekte", lambda: _status(ablage)),
         ("Ablehnungen nach Regel", lambda: _ablehnungsgruende(ablage)),
         ("Was am häufigsten fehlt", lambda: _offene_tatsachen(ablage)),

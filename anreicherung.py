@@ -77,6 +77,8 @@ HERKUNFT_JE_ART: dict[str, Herkunft] = {
 @dataclass
 class Ergebnis:
     detailseiten: int = 0
+    #: Detailseiten des amtlichen Justizportals.
+    portalseiten: int = 0
     pdf_geholt: int = 0
     pdf_gelesen: int = 0
     felder_uebernommen: int = 0
@@ -176,7 +178,8 @@ class Anreicherung:
             ergebnis.detailseiten += 1
 
     def _zitat_auswerten(self, objekt_id: int, zeile: Any, zitat: str,
-                         ergebnis: Ergebnis) -> None:
+                         ergebnis: Ergebnis,
+                         herkunft: Herkunft = Herkunft.EXPOSE) -> None:
         """Laesst die Suchmuster ueber das woertliche Gutachtenzitat laufen.
 
         Der Abschnitt "Quellen Beschreibung" ist laut Kanalwissen ein
@@ -205,7 +208,7 @@ class Anreicherung:
             if eintrag is None or not eintrag.traegt:
                 continue
             felder[spalte] = eintrag.wert
-            quellen[spalte] = Herkunft.EXPOSE.value
+            quellen[spalte] = herkunft.value
             self._feld_vermerken(objekt_id, eintrag)
             ergebnis.felder_aus_zitat += 1
 
@@ -381,6 +384,83 @@ class Anreicherung:
             verbindung.execute(
                 f"UPDATE objekt SET {spalte} = ? WHERE id = ?", (jetzt(), objekt_id))
 
+    # -- Detailseiten des amtlichen Justizportals ----------------------------
+
+    def portalseiten(self, ergebnis: Ergebnis) -> None:
+        """Holt die Detailseiten des Justizportals.
+
+        Dort steht die Objektbeschreibung des GERICHTS. Sie ist amtlicher
+        Text und kein KI-Erzeugnis - anders als bei der ersten Quelle darf
+        sie ausgewertet werden. Und dort haengen bei vielen Gerichten die
+        Gutachten.
+        """
+        if not self.k("sweep.quellen.zvgportal.aktiv", False):
+            return
+
+        import zvgportal
+
+        hoechstens = int(self.k("sweep.quellen.zvgportal.detail_max_je_lauf", 25))
+        erlaubt = [str(x) for x in self.k("sweep.detail.nur_fuer_status")]
+        platz = ",".join("?" * len(erlaubt))
+        grenze = (date.today()
+                  - timedelta(days=int(self.k("sweep.detail.erneut_nach_tagen", 30)))
+                  ).isoformat()
+
+        zeilen = self.ablage.alle(
+            "SELECT o.* FROM objekt o"
+            "  JOIN bewertung b ON b.id ="
+            "    (SELECT max(id) FROM bewertung WHERE objekt_id = o.id)"
+            f" WHERE b.status IN ({platz})"
+            "   AND o.portal_url IS NOT NULL AND o.portal_url <> ''"
+            "   AND (o.aufgehoben IS NULL OR o.aufgehoben = 0)"
+            "   AND (o.portal_geholt_am IS NULL OR o.portal_geholt_am < ?)"
+            " ORDER BY o.verkehrswert IS NULL, o.verkehrswert"
+            f" LIMIT {int(hoechstens)}",
+            *erlaubt, grenze,
+        )
+        for zeile in zeilen:
+            url = str(zeile["portal_url"])
+            try:
+                html = self.abrufer.hole(url)
+            except (urllib.error.HTTPError, urllib.error.URLError, OSError,
+                    TimeoutError) as fehler:
+                log.warning("Portalseite %s nicht abrufbar: %s", url, fehler)
+                ergebnis.fehler.append(f"{zeile['aktenzeichen']}: {fehler}")
+                self._vermerken(int(zeile["id"]), "portal_geholt_am")
+                continue
+
+            ausgelesen = zvgportal.parse_detail(html, basis_url=url)
+            self._aus_portalseite(int(zeile["id"]), zeile, ausgelesen, ergebnis)
+            self._vermerken(int(zeile["id"]), "portal_geholt_am")
+            ergebnis.portalseiten += 1
+
+    def _aus_portalseite(self, objekt_id: int, zeile: Any,
+                         ausgelesen: dict[str, Any], ergebnis: Ergebnis) -> None:
+        felder: dict[str, Any] = {"aktenzeichen": zeile["aktenzeichen"],
+                                  "land": zeile["land"]}
+        quellen: dict[str, str] = {}
+
+        verweise = list(ausgelesen.get("pdf_links") or [])
+        if verweise:
+            import json as _json
+            vorher = _json.loads(zeile["pdf_links"] or "[]")
+            felder["pdf_links"] = vorher + [v for v in verweise if v not in vorher]
+            quellen["pdf_links"] = Herkunft.AMTLICH.value
+
+        beschreibung = ausgelesen.get("beschreibung")
+        if beschreibung:
+            felder["zustandstext"] = str(beschreibung)[:4000]
+            quellen["zustandstext"] = Herkunft.AMTLICH.value
+
+        if len(felder) > 2:
+            self.ablage.objekt_sichern(felder, quellen)
+
+        # Die amtliche Beschreibung durch die Suchmuster - dieselbe Pruefung
+        # wie ueberall: ein Feld ohne auffindbares Zitat faellt weg.
+        if beschreibung and self.k("sweep.quellen.zvgportal.beschreibung_auswerten", True):
+            self._zitat_auswerten(objekt_id, zeile, str(beschreibung), ergebnis,
+                                  herkunft=Herkunft.AMTLICH)
+
     def nachtraeglich_einordnen(self, ergebnis: Ergebnis, hoechstens: int = 40) -> int:
         """Ordnet schon abgelegte Dateien ein, die noch keine Art tragen.
 
@@ -422,6 +502,7 @@ class Anreicherung:
     def lauf(self) -> Ergebnis:
         ergebnis = Ergebnis()
         self.detailseiten(ergebnis)
+        self.portalseiten(ergebnis)
         self.gutachten(ergebnis)
         self.nachtraeglich_einordnen(ergebnis)
         if ergebnis.detailseiten or ergebnis.pdf_geholt or ergebnis.felder_aus_zitat:
