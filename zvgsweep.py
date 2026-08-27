@@ -620,6 +620,12 @@ class Sweep:
             if neue_aufgaben:
                 log.info("%d neue Aufgabe(n) aus den Terminen abgeleitet", neue_aufgaben)
 
+            # Die Bewertungstabelle waechst allein durch Wiederholung: je
+            # Objekt eine Zeile pro Tag. Ausgeduennt wird erst NACH dem
+            # Rechnen, damit der Lauf selbst auf allem arbeitet, was da ist.
+            verworfen = self.ablage.bewertungen_ausduennen(
+                int(self.k("ablage.bewertungen_tage", 0)))
+
             ergebnis.dauer = time.monotonic() - beginn
             self.ablage.lauf_beenden(
                 lauf_id, status="fertig", gesichtet=ergebnis.gesichtet, neu=ergebnis.neu,
@@ -633,6 +639,7 @@ class Sweep:
                     "beispiele": ergebnis.roh_beispiele,
                     "verworfen": dict(ergebnis.verworfen),
                     "gesichtet": ergebnis.gesichtet,
+                    "bewertungen_verworfen": verworfen,
                     "portal": {"verfahren": ergebnis.aus_portal,
                                "neu": ergebnis.neu_aus_portal},
                     "anreicherung": {

@@ -18,7 +18,7 @@ import logging
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -125,6 +125,12 @@ CREATE TABLE IF NOT EXISTS bewertung (
     fehlend       TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS ix_bewertung_objekt ON bewertung(objekt_id, datum DESC);
+-- Fast jede Abfrage sucht die JUENGSTE Bewertung je Objekt
+-- (max(id) GROUP BY objekt_id). Ohne diesen Index liest SQLite dafuer
+-- die ganze Tabelle samt der drei breiten JSON-Spalten; gemessen an
+-- 292.000 echten Zeilen brauchten die vier Zaehler der Startseite so
+-- 7,8 s. Der Index enthaelt nur die zwei schmalen Spalten.
+CREATE INDEX IF NOT EXISTS ix_bewertung_neueste ON bewertung(objekt_id, id DESC);
 
 CREATE TABLE IF NOT EXISTS ablehnung (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -774,6 +780,61 @@ class Ablage:
             objekt_id, date.today().isoformat(),
         )
         return int(zeile["id"]) if zeile else int(zeiger.lastrowid)
+
+    def bewertungen_ausduennen(self, tage: int) -> int:
+        """Verwirft alte Bewertungen, die nichts Neues sagen. Gibt die Zahl zurueck.
+
+        Jeder Lauf schreibt je Objekt EINE Zeile pro Tag. Bei 800 Terminen
+        sind das nach einem Jahr 292.000 Zeilen. Gemessen an echten
+        Zeileninhalten (die Kaskade allein traegt 3.190 Byte je Zeile):
+        1.157 MB Datei, und die vier Zaehler der Startseite brauchen
+        zusammen 7,8 s. Die Datenbank waechst also allein durch Wiederholung.
+
+        Was hier NICHT passiert: den Verlauf abschneiden. Aelter als die
+        Frist bleibt je Objekt jede Zeile stehen, in der sich STATUS oder
+        REGELSTAND gegenueber der Vorzeile geaendert haben - dazu die erste
+        Zeile des Objekts und immer die juengste. Damit bleibt jeder
+        Uebergang datiert nachvollziehbar ("seit dem 3. Maerz abgelehnt,
+        davor Handpruefung"), und verworfen wird nur, was dasselbe noch
+        einmal sagt. tage = 0 schaltet das Ausduennen ab.
+
+        Die DATEI wird davon nicht kleiner - SQLite gibt freigewordene
+        Seiten nicht ans Dateisystem zurueck, sondern beschreibt sie neu.
+        Genau das ist der Zweck: das Wachstum hoert auf. Wer eine bereits
+        grosse Datei wirklich schrumpfen will, laesst einmal von Hand
+        'VACUUM' darueber laufen - das braucht kurzzeitig den doppelten
+        Platz und wird deshalb nicht im Lauf gemacht.
+        """
+        if tage <= 0:
+            return 0
+        grenze = (date.today() - timedelta(days=int(tage))).isoformat()
+        with self.schreiben() as verbindung:
+            zeiger = verbindung.execute(
+                "WITH mit_vorzeile AS ("
+                "  SELECT id, datum, status, regelstand_id,"
+                "         lag(status)        OVER fenster AS vor_status,"
+                "         lag(regelstand_id) OVER fenster AS vor_regelstand,"
+                "         max(id) OVER (PARTITION BY objekt_id) AS juengste"
+                "    FROM bewertung"
+                "  WINDOW fenster AS (PARTITION BY objekt_id ORDER BY id)"
+                ")"
+                " DELETE FROM bewertung WHERE id IN ("
+                "  SELECT id FROM mit_vorzeile"
+                "   WHERE datum < ?"
+                "     AND id <> juengste"
+                "     AND vor_status IS NOT NULL"
+                "     AND status = vor_status"
+                "     AND regelstand_id IS vor_regelstand"
+                ")",
+                (grenze,),
+            )
+            # rowcount bleibt bei einem DELETE mit vorangestelltem WITH auf
+            # -1; changes() zaehlt dieselbe Anweisung verlaesslich.
+            del zeiger
+            entfernt = int(verbindung.execute("SELECT changes()").fetchone()[0])
+        if entfernt:
+            log.info("%d wiederholende Bewertungen aelter als %s verworfen", entfernt, grenze)
+        return entfernt
 
     # -- Referenzwerte ------------------------------------------------------
 

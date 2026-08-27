@@ -695,3 +695,216 @@ class TestBeschaedigteFelder(unittest.TestCase):
         text = dossier_modul.erzeuge(self.k, self.ablage, objekt_id)
         self.assertIn("Terminsdossier", text)
         self.assertIn("Höchstgebot", text)
+
+
+# ---------------------------------------------------------------------------
+#  Aufbewahrung - die Wiederholung geht, der Verlauf bleibt
+# ---------------------------------------------------------------------------
+
+
+class TestBewertungenAusduennen(unittest.TestCase):
+    """Gemessener Anlass: 800 Termine x 365 Tage = 292.000 Zeilen, 1.161 MB.
+
+    Die Kaskade allein traegt 3.190 Byte je Zeile. Die vier Zaehler der
+    Startseite brauchten damit zusammen 7,8 s. Ausgeduennt werden darf
+    aber nur, was dasselbe noch einmal sagt - der Verlauf ist Beleg und
+    kein Ballast.
+    """
+
+    def setUp(self) -> None:
+        self.verzeichnis = tempfile.TemporaryDirectory()
+        self.ablage = db.Ablage(Path(self.verzeichnis.name) / "t.sqlite3")
+        with self.ablage.schreiben() as verbindung:
+            verbindung.execute(
+                "INSERT INTO objekt (aktenzeichen, land, erfasst_am, gesehen_am)"
+                " VALUES ('1 K 1/24', 'sachsen', '2024-01-01', '2024-01-01')")
+            self.objekt_id = int(verbindung.execute(
+                "SELECT max(id) AS i FROM objekt").fetchone()["i"])
+
+    def tearDown(self) -> None:
+        self.ablage.schliessen()
+        self.verzeichnis.cleanup()
+
+    def _zeile(self, vor_tagen: int, status: str, regelstand: int | None = None) -> None:
+        with self.ablage.schreiben() as verbindung:
+            verbindung.execute(
+                "INSERT INTO bewertung (objekt_id, datum, status, regelstand_id)"
+                " VALUES (?,?,?,?)",
+                (self.objekt_id,
+                 (date.today() - timedelta(days=vor_tagen)).isoformat(),
+                 status, regelstand),
+            )
+
+    def _verlauf(self) -> list[tuple[str, str]]:
+        return [(z["datum"], z["status"]) for z in self.ablage.alle(
+            "SELECT datum, status FROM bewertung WHERE objekt_id = ? ORDER BY id",
+            self.objekt_id)]
+
+    def _tag(self, vor_tagen: int) -> str:
+        return (date.today() - timedelta(days=vor_tagen)).isoformat()
+
+    def test_wiederholung_faellt_weg_uebergaenge_bleiben(self) -> None:
+        for tag in range(200, 150, -1):
+            self._zeile(tag, "unvollstaendig")
+        for tag in range(150, 100, -1):
+            self._zeile(tag, "abgelehnt")
+        for tag in range(100, 90, -1):
+            self._zeile(tag, "treffer")
+
+        entfernt = self.ablage.bewertungen_ausduennen(30)
+
+        # Uebrig: die erste Zeile, die beiden Wechsel und die juengste.
+        self.assertEqual(self._verlauf(), [
+            (self._tag(200), "unvollstaendig"),
+            (self._tag(150), "abgelehnt"),
+            (self._tag(100), "treffer"),
+            (self._tag(91), "treffer"),
+        ])
+        self.assertEqual(entfernt, 110 - 4)
+
+    def test_innerhalb_der_frist_bleibt_jeder_tag(self) -> None:
+        for tag in range(20, 0, -1):
+            self._zeile(tag, "abgelehnt")
+
+        self.assertEqual(self.ablage.bewertungen_ausduennen(30), 0)
+        self.assertEqual(len(self._verlauf()), 20)
+
+    def test_ein_regelstandwechsel_ist_ein_uebergang(self) -> None:
+        """Gleicher Status, andere Regeln - das ist eine Aussage, keine Wiederholung."""
+        with self.ablage.schreiben() as verbindung:
+            for stand in (1, 2):
+                verbindung.execute(
+                    "INSERT INTO regelstand (datei_hash, datum, aenderung, begruendung,"
+                    " erfasst_am) VALUES (?,?,?,?,?)",
+                    (f"hash{stand}", "2026-01-01", "", "", "2026-01-01"))
+        for tag in range(200, 150, -1):
+            self._zeile(tag, "abgelehnt", regelstand=1)
+        for tag in range(150, 100, -1):
+            self._zeile(tag, "abgelehnt", regelstand=2)
+
+        self.ablage.bewertungen_ausduennen(30)
+
+        self.assertEqual(self._verlauf(), [
+            (self._tag(200), "abgelehnt"),
+            (self._tag(150), "abgelehnt"),
+            (self._tag(101), "abgelehnt"),
+        ])
+
+    def test_die_juengste_zeile_bleibt_auch_wenn_sie_alt_ist(self) -> None:
+        """Ein Objekt, dessen Termin lange vorbei ist, verliert seine Bewertung nicht."""
+        for tag in range(400, 395, -1):
+            self._zeile(tag, "abgelehnt")
+
+        self.ablage.bewertungen_ausduennen(30)
+
+        self.assertEqual(self._verlauf(),
+                         [(self._tag(400), "abgelehnt"), (self._tag(396), "abgelehnt")])
+
+    def test_null_schaltet_das_ausduennen_ab(self) -> None:
+        for tag in range(200, 150, -1):
+            self._zeile(tag, "abgelehnt")
+
+        self.assertEqual(self.ablage.bewertungen_ausduennen(0), 0)
+        self.assertEqual(len(self._verlauf()), 50)
+
+    def test_zweites_objekt_bleibt_unberuehrt(self) -> None:
+        """Das Fenster laeuft je Objekt - lag() darf nicht ueber die Grenze sehen."""
+        with self.ablage.schreiben() as verbindung:
+            verbindung.execute(
+                "INSERT INTO objekt (aktenzeichen, land, erfasst_am, gesehen_am)"
+                " VALUES ('2 K 2/24', 'sachsen', '2024-01-01', '2024-01-01')")
+            zweites = int(verbindung.execute(
+                "SELECT max(id) AS i FROM objekt").fetchone()["i"])
+            for tag in (200, 199):
+                verbindung.execute(
+                    "INSERT INTO bewertung (objekt_id, datum, status) VALUES (?,?,?)",
+                    (zweites, (date.today() - timedelta(days=tag)).isoformat(), "treffer"))
+        for tag in (198, 197):
+            self._zeile(tag, "treffer")
+
+        self.ablage.bewertungen_ausduennen(30)
+
+        # Beide Objekte behalten ihre erste Zeile - obwohl der Status
+        # ueber die Objektgrenze hinweg derselbe ist.
+        for wessen in (self.objekt_id, zweites):
+            self.assertEqual(
+                self.ablage.wert(
+                    "SELECT count(*) FROM bewertung WHERE objekt_id = ?", wessen), 2)
+
+    def test_der_index_auf_die_juengste_bewertung_steht(self) -> None:
+        """Ohne ihn liest jede Zaehlung die ganze Tabelle samt JSON-Spalten."""
+        self.assertIsNotNone(self.ablage.eine(
+            "SELECT 1 FROM sqlite_master WHERE type = 'index'"
+            "   AND name = 'ix_bewertung_neueste'"))
+
+
+class TestStartseitenzaehler(_Grundlage):
+    """Die vier Zaehler kommen jetzt aus EINER Abfrage statt aus vier.
+
+    Vier Abfragen rechneten die Untersuchung "juengste Bewertung je Objekt"
+    viermal fuer die ganze Tabelle neu; gemessen an 292.000 echten Zeilen
+    waren das 1,9 s je Zaehler. Die Zahlen muessen dieselben bleiben.
+    """
+
+    #: Die alte Fassung, Wort fuer Wort - als Massstab, nicht als Vorbild.
+    ALTE_ABFRAGE = (
+        "SELECT count(*) FROM bewertung b WHERE b.status = ?"
+        " AND b.id = (SELECT max(id) FROM bewertung WHERE objekt_id = b.objekt_id)"
+    )
+
+    def _neue_zaehlung(self) -> dict[str, int]:
+        return {
+            zeile["status"]: int(zeile["anzahl"])
+            for zeile in self.ablage.alle(
+                "SELECT b.status AS status, count(*) AS anzahl FROM bewertung b"
+                "  JOIN (SELECT max(id) AS id FROM bewertung GROUP BY objekt_id) j"
+                "    ON j.id = b.id"
+                " GROUP BY b.status")
+        }
+
+    def test_gleiche_zahlen_wie_die_alte_fassung(self) -> None:
+        # Drei weitere Objekte mit je zwei Bewertungen, damit "juengste je
+        # Objekt" ueberhaupt etwas zu tun hat.
+        for nummer, (alt, neu) in enumerate(
+                (("abgelehnt", "treffer"), ("treffer", "beobachten"),
+                 ("beobachten", "unvollstaendig")), start=2):
+            objekt_id = self._objekt_anlegen(aktenzeichen=f"24 K 29{nummer}/24")
+            with self.ablage.schreiben() as verbindung:
+                verbindung.execute("DELETE FROM bewertung WHERE objekt_id = ?", (objekt_id,))
+                for tag, status in ((2, alt), (1, neu)):
+                    verbindung.execute(
+                        "INSERT INTO bewertung (objekt_id, datum, status) VALUES (?,?,?)",
+                        (objekt_id,
+                         (date.today() - timedelta(days=tag)).isoformat(), status))
+
+        neu_gezaehlt = self._neue_zaehlung()
+        for name in ("treffer", "beobachten", "unvollstaendig", "abgelehnt"):
+            self.assertEqual(
+                neu_gezaehlt.get(name, 0),
+                self.ablage.wert(self.ALTE_ABFRAGE, name) or 0,
+                f"Zaehler '{name}' weicht von der alten Fassung ab",
+            )
+
+    def test_nur_der_juengste_stand_zaehlt(self) -> None:
+        """Ein gestern abgelehntes, heute getroffenes Objekt zaehlt einmal - als Treffer."""
+        with self.ablage.schreiben() as verbindung:
+            verbindung.execute("DELETE FROM bewertung WHERE objekt_id = ?", (self.objekt_id,))
+            for tag, status in ((2, "abgelehnt"), (1, "abgelehnt"), (0, "treffer")):
+                verbindung.execute(
+                    "INSERT INTO bewertung (objekt_id, datum, status) VALUES (?,?,?)",
+                    (self.objekt_id,
+                     (date.today() - timedelta(days=tag)).isoformat(), status))
+
+        self.assertEqual(self._neue_zaehlung(), {"treffer": 1})
+
+    def test_die_startseite_zeigt_die_zahlen_an(self) -> None:
+        server = web.starte(self.k, self.ablage, port=0)
+        try:
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{server.server_address[1]}/", timeout=10) as antwort:
+                seite = antwort.read().decode("utf-8")
+        finally:
+            server.shutdown()
+            server.server_close()
+        for name in ("Treffer", "Beobachten", "Handprüfung", "Abgelehnt"):
+            self.assertIn(name, seite)

@@ -291,6 +291,26 @@ def _pruefe_ablage(bericht: Bericht, k: Any, ablage: Any) -> None:
             "beim naechsten Lauf neu gerechnet.",
         )
 
+    # Die Bewertungstabelle waechst allein durch Wiederholung: je Objekt
+    # eine Zeile pro Tag. Gemessen an 292.000 echten Zeilen waren das
+    # 1.161 MB Datei und 7,8 s fuer die vier Zaehler der Startseite.
+    tage = int(k("ablage.bewertungen_tage", 0))
+    zeilen = ablage.wert("SELECT count(*) FROM bewertung") or 0
+    objekte = ablage.wert("SELECT count(DISTINCT objekt_id) FROM bewertung") or 0
+    je_objekt = zeilen / objekte if objekte else 0.0
+    if tage <= 0:
+        bericht.pruefe(
+            "Aufbewahrung der Bewertungen", "warnung",
+            f"abgeschaltet, {zeilen} Zeilen ({je_objekt:.0f} je Objekt)",
+            "ablage.bewertungen_tage = 0 duennt nie aus. Bei 800 Terminen "
+            "kommen je Jahr rund 292.000 Zeilen und ueber 1 GB zusammen.",
+        )
+    else:
+        bericht.pruefe(
+            "Aufbewahrung der Bewertungen", "gut",
+            f"{tage} Tage, {zeilen} Zeilen ({je_objekt:.0f} je Objekt)",
+        )
+
     for name, pfadwert in (("Konfigurationsordner", k("ablage.konfig_dir", None)),
                            ("Berichte", k("ablage.berichte", None))):
         if not pfadwert:

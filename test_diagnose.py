@@ -477,3 +477,31 @@ class TestVerdeckungAmAusgang(unittest.TestCase):
         # Die Pruefsumme der Konfiguration ist kein Geheimnis und muss
         # lesbar bleiben - ohne sie ist kein Bericht zuzuordnen.
         self.assertIn(self.k.datei_hash[:16], bericht)
+
+
+class TestAufbewahrungImBericht(unittest.TestCase):
+    """Eine abgeschaltete Aufbewahrung muss im Bericht stehen, nicht schweigen."""
+
+    def setUp(self) -> None:
+        self.ordner = tempfile.TemporaryDirectory()
+        self.ablage = db.Ablage(Path(self.ordner.name) / "t.sqlite3")
+
+    def tearDown(self) -> None:
+        self.ablage.schliessen()
+        self.ordner.cleanup()
+
+    def _bericht(self, tage: int) -> str:
+        k = konfig.lade("config.toml")
+        k.daten["ablage"]["bewertungen_tage"] = tage
+        bericht = diagnose.Bericht()
+        diagnose._pruefe_ablage(bericht, k, self.ablage)
+        return "\n".join(
+            f"{b.name}|{b.stand}|{b.text}|{b.rat}" for b in bericht.befunde)
+
+    def test_abgeschaltet_wird_als_warnung_genannt(self) -> None:
+        text = self._bericht(0)
+        self.assertIn("Aufbewahrung der Bewertungen|warnung|abgeschaltet", text)
+        self.assertIn("292.000", text)
+
+    def test_eingeschaltet_nennt_die_frist(self) -> None:
+        self.assertIn("Aufbewahrung der Bewertungen|gut|30 Tage", self._bericht(30))

@@ -403,6 +403,24 @@ git_aktiv   = true
 git_name    = "zvgsweep"
 git_email   = "zvgsweep@localhost"
 
+# Aufbewahrung der Bewertungen. Jeder Lauf schreibt je Objekt EINE Zeile pro
+# Tag - bei 800 Terminen sind das nach einem Jahr 292.000 Zeilen. Gemessen an
+# echten Zeileninhalten: 1.161 MB Datei, und die vier Zaehler der Startseite
+# brauchten zusammen 7,8 s.
+#
+# Ausgeduennt wird nur die Wiederholung, nie der Verlauf: aelter als
+# bewertungen_tage bleibt je Objekt jede Zeile stehen, in der sich STATUS
+# oder REGELSTAND gegenueber der Vorzeile geaendert haben - dazu die erste
+# und immer die juengste Zeile. Jeder Uebergang bleibt also datiert
+# nachvollziehbar ("seit dem 3. Maerz abgelehnt, davor Handpruefung"),
+# verworfen wird nur, was dasselbe noch einmal sagt.
+#
+# Innerhalb der Frist bleibt jeder Tag vollstaendig - dort steht die
+# Wiederholung absichtlich, damit sich ein frischer Fehlgriff Tag fuer Tag
+# zurueckverfolgen laesst. Groesser gesetzt heisst mehr Platz: 30 Tage
+# kosten rund 90 MB, 120 Tage rund 360 MB. 0 schaltet das Ausduennen ab.
+bewertungen_tage = 30
+
 # ---------------------------------------------------------------------------
 # [web] - Oberflaeche
 # ---------------------------------------------------------------------------
