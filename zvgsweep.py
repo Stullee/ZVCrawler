@@ -473,9 +473,11 @@ class Sweep:
             ergebnis.verworfen["Aktenzeichen im selben Land doppelt"] += 1
         ergebnis.geschrieben.add(objekt_id)
 
-        untergrenze, belegt = self.ablage.marktuntergrenze(objekt.ort)
+        untergrenze, belegt, ebene = self.ablage.marktuntergrenze(
+            objekt.ort, land=objekt.land)
         bewertung = regeln.bewerte(
-            objekt, self.k, marktuntergrenze=untergrenze, marktuntergrenze_belegt=belegt
+            objekt, self.k, marktuntergrenze=untergrenze,
+            marktuntergrenze_belegt=belegt, marktuntergrenze_ebene=ebene,
         )
         self.ablage.bewertung_sichern(objekt_id, bewertung, regelstand_id)
 

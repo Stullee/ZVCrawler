@@ -553,6 +553,68 @@ class TestZitatauswertung(unittest.TestCase):
         self.assertIsNone(gelesen.wert("ist_miete_jahr"))
 
 
+class TestReferenzebenen(unittest.TestCase):
+    """Ohne belegte Marktuntergrenze blieb B.9a bei allen 791 Objekten
+    offen. Niemand traegt 800 Ortsmietspiegel von Hand ein - fuenf
+    Landeswerte schon."""
+
+    def setUp(self) -> None:
+        self.ordner = tempfile.TemporaryDirectory()
+        self.addCleanup(self.ordner.cleanup)
+        self.ablage = _ablage(Path(self.ordner.name) / "zvg.sqlite3")
+        self.addCleanup(self.ablage.schliessen)
+
+    def test_ohne_eintrag_bleibt_es_leer(self) -> None:
+        self.assertEqual(
+            self.ablage.marktuntergrenze("Plauen", land="sachsen"), (None, False, ""))
+
+    def test_landeswert_greift_fuer_jeden_ort_des_landes(self) -> None:
+        self.ablage.referenz_miete_sichern(
+            ort="land:sachsen", unterer_rand=4.50, ist_belegt=True, ebene="land")
+        wert, belegt, ebene = self.ablage.marktuntergrenze("Plauen", land="sachsen")
+        self.assertEqual((wert, belegt, ebene), (4.50, True, "land"))
+
+    def test_landeswert_gilt_nicht_fuer_ein_anderes_land(self) -> None:
+        """Ein Wert von einem anderen Land waere geraten (Grundsatz 2)."""
+        self.ablage.referenz_miete_sichern(
+            ort="land:sachsen", unterer_rand=4.50, ist_belegt=True, ebene="land")
+        self.assertEqual(
+            self.ablage.marktuntergrenze("Greiz", land="thueringen"), (None, False, ""))
+
+    def test_ortswert_schlaegt_den_landeswert(self) -> None:
+        self.ablage.referenz_miete_sichern(
+            ort="land:sachsen", unterer_rand=4.50, ist_belegt=True, ebene="land")
+        self.ablage.referenz_miete_sichern(
+            ort="Plauen", unterer_rand=5.20, ist_belegt=True)
+        self.assertEqual(
+            self.ablage.marktuntergrenze("Plauen", land="sachsen"), (5.20, True, "ort"))
+
+    def test_der_befund_nennt_die_ebene(self) -> None:
+        """Ein grober Wert darf sich nicht wie ein ortsscharfer lesen."""
+        import regeln
+        k = konfig.lade("config.toml")
+        objekt = regeln.Objekt(aktenzeichen="x", land="sachsen", ort="Plauen",
+                               objektart="Eigentumswohnung", verkehrswert=17000.0,
+                               flaeche=69.32, einwohner=60000)
+        bewertung = regeln.bewerte(objekt, k, marktuntergrenze=4.50,
+                                   marktuntergrenze_belegt=True,
+                                   marktuntergrenze_ebene="land")
+        b9 = [b for b in bewertung.kaskade if b.regel == "B9"]
+        self.assertTrue(any("NICHT ortsscharf" in b.begruendung for b in b9))
+
+    def test_ortsscharfer_befund_traegt_keinen_zusatz(self) -> None:
+        import regeln
+        k = konfig.lade("config.toml")
+        objekt = regeln.Objekt(aktenzeichen="x", land="sachsen", ort="Plauen",
+                               objektart="Eigentumswohnung", verkehrswert=17000.0,
+                               flaeche=69.32, einwohner=60000)
+        bewertung = regeln.bewerte(objekt, k, marktuntergrenze=4.50,
+                                   marktuntergrenze_belegt=True,
+                                   marktuntergrenze_ebene="ort")
+        b9 = [b for b in bewertung.kaskade if b.regel == "B9"]
+        self.assertFalse(any("ortsscharf" in b.begruendung for b in b9))
+
+
 class TestDokumentart(unittest.TestCase):
     """Die frei angehaengten Dateien sind fast immer die Terminsbestimmung
     des Gerichts. Das muss dastehen, sonst liest sich die duenne Ausbeute

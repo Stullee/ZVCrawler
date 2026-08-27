@@ -216,7 +216,7 @@ class TestAblage(unittest.TestCase):
 
     def test_referenzwert_ohne_eintrag_bleibt_none(self) -> None:
         """Es wird nichts von einem aehnlichen Ort uebernommen."""
-        self.assertEqual(self.ablage.marktuntergrenze("Nirgendwo"), (None, False))
+        self.assertEqual(self.ablage.marktuntergrenze("Nirgendwo"), (None, False, ""))
 
     def test_ungepruefter_referenzwert_ist_als_solcher_erkennbar(self) -> None:
         with self.ablage.schreiben() as verbindung:
@@ -224,7 +224,7 @@ class TestAblage(unittest.TestCase):
                 "INSERT INTO referenz_miete (ort, objektklasse, unterer_rand, quelle, ist_belegt)"
                 " VALUES ('Testort', '', 4.5, 'Annahme', 0)"
             )
-        wert, belegt = self.ablage.marktuntergrenze("Testort")
+        wert, belegt, _ebene = self.ablage.marktuntergrenze("Testort")
         self.assertEqual(wert, 4.5)
         self.assertFalse(belegt)
 

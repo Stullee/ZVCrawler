@@ -181,6 +181,11 @@ CREATE TABLE IF NOT EXISTS referenz_miete (
     stand         TEXT,
     quelle        TEXT NOT NULL DEFAULT '',
     ist_belegt    INTEGER NOT NULL DEFAULT 0,
+    -- 'ort' oder 'land'. Ein Landeswert gilt fuer jeden Ort des Landes,
+    -- fuer den kein eigener eingetragen ist. Welche Ebene gegriffen hat,
+    -- steht im Befund - sonst waere ein grober Wert nicht von einem
+    -- ortsscharfen zu unterscheiden.
+    ebene         TEXT NOT NULL DEFAULT 'ort',
     UNIQUE (ort, objektklasse)
 );
 
@@ -307,6 +312,7 @@ class Ablage:
         ("regelstand", "werte", "TEXT"),
         ("dokument", "textebene", "INTEGER"),
         ("dokument", "seiten", "INTEGER"),
+        ("referenz_miete", "ebene", "TEXT"),
     )
 
     def _nachruesten(self) -> None:
@@ -674,14 +680,34 @@ class Ablage:
 
     # -- Referenzwerte ------------------------------------------------------
 
-    def marktuntergrenze(self, ort: str | None, objektklasse: str = "") -> tuple[float | None, bool]:
-        """Untere Marktmiete fuer einen Ort. Gibt (Wert, ist_belegt) zurueck.
+    def marktuntergrenze(self, ort: str | None, objektklasse: str = "",
+                         land: str | None = None) -> tuple[float | None, bool, str]:
+        """Untere Marktmiete. Gibt (Wert, ist_belegt, Ebene) zurueck.
 
-        Fehlt der Ort, ist der Wert None - es wird nichts interpoliert und
-        nichts von einem aehnlichen Ort uebernommen (Grundsatz 2).
+        Zwei Ebenen, in dieser Reihenfolge:
+          1. ein Wert fuer DIESEN Ort
+          2. ein Wert fuer das Bundesland
+
+        Der Landeswert ist keine Schaetzung fuer den Ort und wird auch nicht
+        als solche ausgegeben: die Ebene wandert bis in den Befund, und dort
+        steht dann "Landeswert, nicht ortsscharf". Ohne die zweite Ebene
+        blieb B.9a bei allen 791 Objekten offen, weil niemand 800
+        Ortsmietspiegel von Hand eintraegt.
+
+        Ein Wert von einem AEHNLICHEN Ort wird nie uebernommen (Grundsatz 2).
         """
+        gefunden = self._referenz_fuer(ort, objektklasse) if ort else None
+        if gefunden is None and land:
+            gefunden = self._referenz_fuer(f"land:{land}", objektklasse)
+            if gefunden is not None:
+                return gefunden[0], gefunden[1], "land"
+        if gefunden is None:
+            return None, False, ""
+        return gefunden[0], gefunden[1], "ort"
+
+    def _referenz_fuer(self, ort: str, objektklasse: str = "") -> tuple[float | None, bool] | None:
         if not ort:
-            return None, False
+            return None
         zeile = self.eine(
             "SELECT unterer_rand, ist_belegt FROM referenz_miete"
             " WHERE lower(ort) = lower(?) AND objektklasse = ?", ort, objektklasse
@@ -692,7 +718,7 @@ class Ablage:
                 " WHERE lower(ort) = lower(?) AND objektklasse = ''", ort
             )
         if zeile is None or zeile["unterer_rand"] is None:
-            return None, False
+            return None
         return float(zeile["unterer_rand"]), bool(zeile["ist_belegt"])
 
     # -- Laeufe -------------------------------------------------------------
@@ -742,6 +768,7 @@ class Ablage:
         self, *, ort: str, objektklasse: str = "", unterer_rand: float | None = None,
         median: float | None = None, oberer_rand: float | None = None,
         quelle: str = "", stand: str = "", ist_belegt: bool = False, plz: str = "",
+        ebene: str = "ort",
     ) -> int:
         """Legt einen Mietreferenzwert an oder ersetzt ihn.
 
@@ -751,15 +778,16 @@ class Ablage:
         with self.schreiben() as verbindung:
             zeiger = verbindung.execute(
                 "INSERT INTO referenz_miete (plz, ort, objektklasse, unterer_rand,"
-                " median, oberer_rand, stand, quelle, ist_belegt)"
-                " VALUES (?,?,?,?,?,?,?,?,?)"
+                " median, oberer_rand, stand, quelle, ist_belegt, ebene)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(ort, objektklasse) DO UPDATE SET"
                 "   plz = excluded.plz, unterer_rand = excluded.unterer_rand,"
                 "   median = excluded.median, oberer_rand = excluded.oberer_rand,"
                 "   stand = excluded.stand, quelle = excluded.quelle,"
-                "   ist_belegt = excluded.ist_belegt",
+                "   ist_belegt = excluded.ist_belegt, ebene = excluded.ebene",
                 (plz.strip(), ort.strip(), objektklasse.strip(), unterer_rand, median,
-                 oberer_rand, stand.strip(), quelle.strip(), 1 if ist_belegt else 0),
+                 oberer_rand, stand.strip(), quelle.strip(), 1 if ist_belegt else 0,
+                 ebene or "ort"),
             )
         return int(zeiger.lastrowid)
 

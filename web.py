@@ -743,6 +743,24 @@ Der <strong>untere Rand</strong> ist der Wert, gegen den B.9a prüft. Setze
 Gutachten oder einer Auskunft stammt – nicht bei einer Annahme. Ohne diese
 Trennung wird aus einer Schätzung nach drei Wochen ein Fakt.</p></details>"""
 
+        laender = [str(x) for x in self.k("sweep.laender")]
+        formular_land = f"""<details><summary>Mietreferenz für ein ganzes Bundesland</summary>
+<form class="reihe" method="post" action="{e(seite.url("referenzwert/miete"))}"
+      style="margin-top:12px">
+  {feld_html("land", "Bundesland", auswahl=tuple(laender))}
+  {feld_html("unterer_rand", "unterer Rand €/m²", breite="120px")}
+  {feld_html("stand", "Stand (JJJJ-MM-TT)", breite="140px")}
+  {feld_html("quelle", "Quelle", breite="260px")}
+  {feld_html("ist_belegt", "Beleg", auswahl=("nein", "ja"))}
+  <button class="knopf stark" type="submit">Speichern</button>
+</form>
+<p style="font-size:13px;color:var(--tinte-leise);margin:10px 0 0">
+Ein Landeswert gilt für <strong>jeden Ort des Landes, für den kein eigener
+Wert eingetragen ist</strong>. Er ist keine Angabe über einen bestimmten Ort
+und wird im Befund auch nicht als solche ausgegeben – dort steht dann
+„Landeswert, NICHT ortsscharf". Fünf Zeilen genügen, damit B.9a überhaupt
+rechnet; ein ortsscharfer Wert schlägt den Landeswert jederzeit.</p></details>"""
+
         formular_hausgeld = f"""<details><summary>Hausgeldreferenz erfassen</summary>
 <form class="reihe" method="post" action="{e(seite.url("referenzwert/hausgeld"))}"
       style="margin-top:12px">
@@ -758,8 +776,9 @@ Trennung wird aus einer Schätzung nach drei Wochen ein Fakt.</p></details>"""
 
         return seite.rahmen(
             "Referenzwerte",
-            "<h2>Mieten</h2>" + formular_miete
-            + tabelle(mieten, [("ort", "Ort"), ("objektklasse", "Klasse"),
+            "<h2>Mieten</h2>" + formular_miete + formular_land
+            + tabelle(mieten, [("ort", "Ort"), ("ebene", "Ebene"),
+                               ("objektklasse", "Klasse"),
                                ("unterer_rand", "unterer Rand"), ("median", "Median"),
                                ("oberer_rand", "oberer Rand"), ("stand", "Stand"),
                                ("quelle", "Quelle"), ("ist_belegt", "Beleg")],
@@ -1089,9 +1108,10 @@ def neu_bewerten(k: Konfig, ablage: Ablage, objekt_id: int) -> None:
         zustandstext=z["zustandstext"], gutachtenzitat=z["gutachtenzitat"],
         einwohner=z["einwohner"], quellen=quellen,
     )
-    untergrenze, belegt = ablage.marktuntergrenze(z["ort"])
+    untergrenze, belegt, ebene = ablage.marktuntergrenze(z["ort"], land=z["land"])
     bewertung = regeln.bewerte(objekt, k, marktuntergrenze=untergrenze,
-                               marktuntergrenze_belegt=belegt)
+                               marktuntergrenze_belegt=belegt,
+                               marktuntergrenze_ebene=ebene)
     regelstand_id, _ = ablage.regelstand_sichern(k.regelstand())
     ablage.bewertung_sichern(objekt_id, bewertung, regelstand_id)
 
@@ -1350,12 +1370,18 @@ class Griff(BaseHTTPRequestHandler):
 
         # -- Referenzwerte ---------------------------------------------------
         if pfad == "referenzwert/miete":
-            ort = formular.get("ort", "").strip()
+            # Ein Landeswert wird unter dem Schluessel "land:<name>" gefuehrt.
+            # Er gilt fuer jeden Ort des Landes, fuer den kein eigener Wert
+            # eingetragen ist - und wird im Befund als Landeswert
+            # gekennzeichnet, nie als ortsscharfe Angabe.
+            land = formular.get("land", "").strip()
+            ebene = "land" if land else "ort"
+            ort = f"land:{land}" if land else formular.get("ort", "").strip()
             if not ort:
-                self.dienst.meldung = "Ohne Ort kein Referenzwert."
+                self.dienst.meldung = "Ohne Ort oder Land kein Referenzwert."
             else:
                 ablage.referenz_miete_sichern(
-                    ort=ort,
+                    ort=ort, ebene=ebene,
                     plz=formular.get("plz", ""),
                     objektklasse=formular.get("objektklasse", ""),
                     unterer_rand=_kommazahl(formular.get("unterer_rand")),
@@ -1365,7 +1391,10 @@ class Griff(BaseHTTPRequestHandler):
                     stand=formular.get("stand", ""),
                     ist_belegt=formular.get("ist_belegt") == "ja",
                 )
-                self.dienst.meldung = f"Mietreferenz für {ort} gespeichert."
+                self.dienst.meldung = (
+                    f"Mietreferenz für das Land {land} gespeichert – sie gilt "
+                    "für jeden Ort ohne eigenen Wert." if land
+                    else f"Mietreferenz für {ort} gespeichert.")
             self._weiter(self._zurueck("referenzwerte"))
             return
 

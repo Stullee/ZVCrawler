@@ -197,19 +197,19 @@ class TestReferenzwerte(_Grundlage):
         self.ablage.referenz_miete_sichern(
             ort="Plauen", unterer_rand=4.20, quelle="Mietspiegel 2024",
             stand="2024-01-01", ist_belegt=True)
-        self.assertEqual(self.ablage.marktuntergrenze("Plauen"), (4.20, True))
+        self.assertEqual(self.ablage.marktuntergrenze("Plauen"), (4.20, True, "ort"))
 
     def test_angenommener_wert_bleibt_unbelegt(self) -> None:
         self.ablage.referenz_miete_sichern(ort="Nirgendwo", unterer_rand=4.00,
                                            quelle="Annahme", ist_belegt=False)
-        self.assertEqual(self.ablage.marktuntergrenze("Nirgendwo"), (4.00, False))
+        self.assertEqual(self.ablage.marktuntergrenze("Nirgendwo"), (4.00, False, "ort"))
 
     def test_erneutes_speichern_ersetzt_statt_zu_verdoppeln(self) -> None:
         self.ablage.referenz_miete_sichern(ort="Plauen", unterer_rand=4.20, ist_belegt=False)
         self.ablage.referenz_miete_sichern(ort="Plauen", unterer_rand=4.55, ist_belegt=True)
         self.assertEqual(self.ablage.wert(
             "SELECT count(*) FROM referenz_miete WHERE ort = 'Plauen'"), 1)
-        self.assertEqual(self.ablage.marktuntergrenze("Plauen"), (4.55, True))
+        self.assertEqual(self.ablage.marktuntergrenze("Plauen"), (4.55, True, "ort"))
 
     def test_hausgeldreferenz(self) -> None:
         self.ablage.referenz_hausgeld_sichern(
@@ -450,7 +450,7 @@ class TestWebFormulare(_Grundlage):
             "ort": "Plauen", "unterer_rand": "4,20", "quelle": "Mietspiegel",
             "ist_belegt": "ja"})
         self.assertEqual(code, 303)
-        self.assertEqual(self.ablage.marktuntergrenze("Plauen"), (4.20, True))
+        self.assertEqual(self.ablage.marktuntergrenze("Plauen"), (4.20, True, "ort"))
 
     def test_merkmal_eintragen_rechnet_neu(self) -> None:
         code, ziel = self._post(f"objekt/{self.objekt_id}/merkmal",

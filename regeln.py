@@ -607,12 +607,25 @@ def _befund(k: Konfig, name: str, ergebnis: Ergebnis, begruendung: str, fehlend:
     )
 
 
+def _ebenenhinweis(ebene: str) -> str:
+    """Sagt, auf welcher Ebene der Referenzwert gilt.
+
+    Ein Landeswert ist keine Angabe ueber DIESEN Ort. Er darf benutzt
+    werden, aber niemals unbemerkt: sonst liest sich ein grober Wert wie
+    ein ortsscharfer.
+    """
+    if ebene == "land":
+        return " (Landeswert, NICHT ortsscharf)"
+    return ""
+
+
 def bewerte(
     objekt: Objekt,
     k: Konfig,
     *,
     marktuntergrenze: float | None = None,
     marktuntergrenze_belegt: bool = False,
+    marktuntergrenze_ebene: str = "",
 ) -> Bewertung:
     """Vollstaendige Bewertung eines Objekts.
 
@@ -855,11 +868,14 @@ def bewerte(
             hinweis = "" if marktuntergrenze_belegt else " (Referenzwert NICHT belegt)"
             kaskade.append(_befund(k, "b9", Ergebnis.ERFUELLT,
                 f"B.9a haelt: Bodenmiete {boden_miete:.2f} <= Marktuntergrenze "
-                f"{marktuntergrenze:.2f} EUR/m2{hinweis}."))
+                f"{marktuntergrenze:.2f} EUR/m2{_ebenenhinweis(marktuntergrenze_ebene)}"
+                f"{hinweis}."))
         else:
             kaskade.append(_befund(k, "b9", Ergebnis.VERLETZT,
                 f"B.9a reisst: Bodenmiete {boden_miete:.2f} > Marktuntergrenze "
-                f"{marktuntergrenze:.2f} EUR/m2. Am gesetzlichen Boden nicht bietbar."))
+                f"{marktuntergrenze:.2f} EUR/m2"
+                f"{_ebenenhinweis(marktuntergrenze_ebene)}. "
+                "Am gesetzlichen Boden nicht bietbar."))
 
         if vw is None:
             kaskade.append(_befund(k, "b9", Ergebnis.OFFEN, "B.9b: Kein Verkehrswert.",

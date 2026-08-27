@@ -971,9 +971,19 @@ def _referenzlage(ablage: Any) -> str:
         gesamt = ablage.wert(f"SELECT count(*) FROM {tabelle}") or 0
         belegt = ablage.wert(f"SELECT count(*) FROM {tabelle} WHERE ist_belegt = 1") or 0
         zeilen.append(f"- {name}: {gesamt} Eintraege, davon {belegt} belegt")
-    if all("0 Eintraege" in z for z in zeilen):
+
+    landeswerte = ablage.wert(
+        "SELECT count(*) FROM referenz_miete WHERE ebene = 'land'") or 0
+    if landeswerte:
+        zeilen.append(f"- davon {landeswerte} Landeswert(e). Ein Landeswert gilt fuer "
+                      "jeden Ort des Landes ohne eigenen Eintrag und wird im Befund "
+                      "als *Landeswert, NICHT ortsscharf* gekennzeichnet.")
+    if all("0 Eintraege" in z for z in zeilen[:2]):
         zeilen.append("- **Ohne belegte Marktuntergrenze bleibt B.9a ueberall offen.** "
                       "Es wird nichts geschaetzt.")
+        zeilen.append("- Fuenf Zeilen genuegen, damit B.9a ueberhaupt rechnet: unter "
+                      "*Referenzwerte* gibt es ein Formular fuer den unteren Rand je "
+                      "Bundesland. Ein ortsscharfer Wert schlaegt ihn jederzeit.")
     return "\n".join(zeilen)
 
 
